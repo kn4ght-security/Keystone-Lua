@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "UserProfilePublic": {
+      "title": "UserProfilePublic",
+      "description": "Publicly scoped non-PII profile fields for an authenticated Keystone Lua user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name shown in the workspace."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "password"],
+          "description": "Primary authentication provider."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "provider", "createdAt", "updatedAt"]
+    },
+    "UserProfilePrivate": {
+      "title": "UserProfilePrivate",
+      "description": "Isolated PII and security metadata for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Owner email address."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the owner email address is verified."
+        },
+        "hasProfilePassword": {
+          "type": "boolean",
+          "description": "Whether a profile password has been configured."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last private profile update."
+        }
+      },
+      "required": ["uid", "email", "emailVerified", "hasProfilePassword", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfilePublic"
+      },
+      "description": "Per-user non-PII profile record owned strictly by userId."
+    },
+    "/users/{userId}/private/{infoId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfilePrivate"
+      },
+      "description": "Per-user isolated PII and email verification status document."
+    }
+  }
+}
