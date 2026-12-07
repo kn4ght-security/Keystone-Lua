@@ -70,6 +70,7 @@ function buildStreamingFallbackWrapper(params: {
   source: string;
   keyLabel?: string;
   reasonNote: string;
+  watermarkComment?: string;
 }): string {
   const saltHex = crypto.randomBytes(16).toString('hex');
   const rawBuf = Buffer.from(params.source, 'utf8');
@@ -84,24 +85,23 @@ function buildStreamingFallbackWrapper(params: {
   const alphabet = buildShuffledBase64Alphabet(saltHex);
   const encodedPayload = encodeCustomBase64(encrypted, alphabet);
 
-  const vAlpha = randomLuaIdent('a');
-  const vKey = randomLuaIdent('k');
-  const vBlob = randomLuaIdent('b');
-  const vMap = randomLuaIdent('m');
-  const vOut = randomLuaIdent('o');
-  const vDec = randomLuaIdent('d');
-  const vRun = randomLuaIdent('r');
-  const vEnv = randomLuaIdent('e');
-  const vGuard = randomLuaIdent('g');
+  const vAlpha = randomLuaIdent();
+  const vKey = randomLuaIdent();
+  const vBlob = randomLuaIdent();
+  const vMap = randomLuaIdent();
+  const vOut = randomLuaIdent();
+  const vDec = randomLuaIdent();
+  const vRun = randomLuaIdent();
+  const vEnv = randomLuaIdent();
+  const vGuard = randomLuaIdent();
 
-  return `-- Keystone Lua Protection :: Layer 3 Final Loader Wrapper (${params.reasonNote})
--- Script: ${params.scriptName.replace(/[\r\n]/g, ' ')} (${params.scriptId})${
-    params.keyLabel ? ` | Key: ${params.keyLabel.replace(/[\r\n]/g, ' ')}` : ''
-  }
+  const headerLine = params.watermarkComment ?? '-- protected by keystone Lua';
+
+  return `${headerLine}
 return (function()
   local function ${vGuard}()
     if type(loadstring) ~= "function" and type(load) ~= "function" then
-      return error("[403] Wrapper integrity check failed", 0)
+      return error("[403] Environment check failed", 0)
     end
   end
   ${vGuard}()
@@ -168,21 +168,21 @@ return (function()
 
   local ${vOut} = ${vDec}(${vBlob})
   if #${vOut} == 0 then
-    return error("[403] Decrypted chunk empty", 0)
+    return error("[403] Empty payload", 0)
   end
 
   local ${vEnv} = setmetatable({}, { __index = (getfenv and getfenv(0)) or _ENV })
   local ${vRun} = loadstring or load
-  local fn, err = ${vRun}(${vOut}, "=@KeystoneProtected_${params.scriptId}")
+  local fn, err = ${vRun}(${vOut}, "@chunk")
   if not fn then
-    return error("[Loader Wrapper] Runtime compilation error: " .. tostring(err), 0)
+    return error("[0x1] Compilation error: " .. tostring(err), 0)
   end
   if setfenv then
     pcall(setfenv, fn, ${vEnv})
   end
   local ok, result = xpcall(fn, function(e) return tostring(e) end)
   if not ok then
-    return error("[Loader Wrapper] Execution fault: " .. tostring(result), 0)
+    return error("[0x2] Execution fault: " .. tostring(result), 0)
   end
   return result
 end)()`;
@@ -220,14 +220,14 @@ local protectedEndpoint = ${JSON.stringify(protectedUrl)}
 local trapEndpoint = ${JSON.stringify(trapLoopUrl)}
 local execFn = (getgenv and pcall(getgenv) and getgenv().loadstring) or loadstring or load
 
-local function triggerProtectedTrap()
-  local msg = "[403] Unauthorized Endpoint: Protected Loader loop active."
+local function triggerProtectedTrap(customReason)
+  local msg = customReason or "[403] Access denied."
   if warn then
     warn(msg)
   else
     print(msg)
   end
-  if game and game.HttpGet then
+  if game then
     pcall(function()
       return game:HttpGet(trapEndpoint)
     end)
@@ -236,7 +236,7 @@ local function triggerProtectedTrap()
 end
 
 if type(execFn) ~= "function" then
-  return triggerProtectedTrap()
+  return triggerProtectedTrap("[403] Unsupported environment.")
 end
 
 local function urlEncode(str)
@@ -281,7 +281,7 @@ local clientHwid = "UNKNOWN-CLIENT"
 pcall(function()
   if gethwid then
     clientHwid = tostring(gethwid())
-  elseif game and game.GetService then
+  elseif game then
     local analytics = game:GetService("RbxAnalyticsService")
     if analytics and analytics.GetClientId then
       clientHwid = tostring(analytics:GetClientId())
@@ -289,42 +289,53 @@ pcall(function()
   end
 end)
 
+local fullUrl = protectedEndpoint .. "&key=" .. urlEncode(keyVal) .. "&hwid=" .. urlEncode(clientHwid)
 local reqFn = request or http_request or (http and http.request) or (syn and syn.request)
 local payloadBody = nil
+local rejectedByServer = false
 
 if type(reqFn) == "function" then
   local ok, resp = pcall(reqFn, {
-    Url = protectedEndpoint,
+    Url = fullUrl,
     Method = "GET",
     Headers = {
       ["Accept"] = "*/*",
-      ["X-Lua-Bootstrap"] = "Keystone-Azt-V1",
+      ["User-Agent"] = "Roblox/WinInet",
       ["X-Script-Key"] = keyVal,
       ["X-Lua-HWID"] = clientHwid
     }
   })
-  if ok and type(resp) == "table" and (resp.StatusCode == 200 or resp.Success) and type(resp.Body) == "string" and #resp.Body > 0 then
-    payloadBody = resp.Body
+  if ok and type(resp) == "table" then
+    local code = resp.StatusCode or resp.statusCode or resp.status_code or resp.status
+    local body = resp.Body or resp.body
+    if (code == 200 or resp.Success == true) and type(body) == "string" and #body > 0 then
+      payloadBody = body
+    elseif type(body) == "string" and string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
+      rejectedByServer = true
+    end
   end
 end
 
-if not payloadBody and game and game.HttpGet then
-  local fullUrl = protectedEndpoint .. "&key=" .. urlEncode(keyVal) .. "&hwid=" .. urlEncode(clientHwid)
+if not payloadBody and not rejectedByServer and game then
   local ok, body = pcall(function()
     return game:HttpGet(fullUrl)
   end)
-  if ok and type(body) == "string" and #body > 0 and not string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
-    payloadBody = body
+  if ok and type(body) == "string" and #body > 0 then
+    if string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
+      rejectedByServer = true
+    else
+      payloadBody = body
+    end
   end
 end
 
 if not payloadBody then
-  return triggerProtectedTrap()
+  return triggerProtectedTrap(rejectedByServer and "[403] Authorization failed." or nil)
 end
 
-local okCompile, compiledFn = pcall(execFn, payloadBody)
+local okCompile, compiledFn, compileErr = pcall(execFn, payloadBody)
 if not okCompile or type(compiledFn) ~= "function" then
-  return triggerProtectedTrap()
+  return triggerProtectedTrap("[0x1] Compilation error: " .. tostring(compileErr or compiledFn))
 end
 return compiledFn()
 `;
@@ -333,12 +344,10 @@ return compiledFn()
     seed: randomSeed32(),
     enableAntiTamper: true,
     enableAntiHook: false,
-    enableAntiDump: false, // Keep loadstring available so Layer 2 can invoke Layer 3
+    enableAntiDump: false,
   });
 
-  return `-- Keystone Lua Protection :: Layer 2 Obfuscated Bootstrap (Azt-Obfuscator VM)
--- Script ID: ${params.scriptId} | Mode: ${params.requireAuth ? 'Authenticated' : 'Public'} | IR Ops: ${aztResult.stats.irInstructionCount}
-${aztResult.code}`;
+  return aztResult.code;
 }
 
 export function buildLayer3LoaderWrapper(params: {
@@ -347,9 +356,6 @@ export function buildLayer3LoaderWrapper(params: {
   source: string;
   keyLabel?: string;
 }): string {
-  const safeName = params.scriptName.replace(/[\r\n]/g, ' ');
-  const keyTag = params.keyLabel ? ` | Key: ${params.keyLabel.replace(/[\r\n]/g, ' ')}` : '';
-
   if (Buffer.byteLength(params.source, 'utf8') <= MAX_AZT_AST_BYTES) {
     try {
       const aztResult = AZTObfuscator.obfuscate(params.source, {
@@ -359,28 +365,27 @@ export function buildLayer3LoaderWrapper(params: {
         enableAntiDump: true,
       });
 
-      const vRun = randomLuaIdent('azt_entry');
-      const vGuard = randomLuaIdent('azt_guard');
-      const vOk = randomLuaIdent('ok');
-      const vRes = randomLuaIdent('res');
+      const vRun = randomLuaIdent();
+      const vGuard = randomLuaIdent();
+      const vOk = randomLuaIdent();
+      const vRes = randomLuaIdent();
+      const innerAztCode = aztResult.code.replace(/^-- protected by keystone Lua\r?\n/, '');
 
-      return `-- Keystone Lua Protection :: Layer 3 Final Loader Wrapper + Azt-Obfuscator VM
--- Script: ${safeName} (${params.scriptId})${keyTag}
--- Engine: AZT_OBFUSCATOR (Tokens: ${aztResult.stats.tokenCount}, Pool: ${aztResult.stats.constantPoolSize}, IR Ops: ${aztResult.stats.irInstructionCount}, 512-bit Checksum)
+      return `-- protected by keystone Lua
 return (function(...)
   local function ${vGuard}()
     if type(pcall) ~= "function" or type(setmetatable) ~= "function" then
-      return error("[403] Loader Wrapper environment check failed", 0)
+      return error("[403] Environment check failed", 0)
     end
   end
   ${vGuard}()
 
   local function ${vRun}(...)
-${aztResult.code}
+${innerAztCode}
   end
 
   local ${vOk}, ${vRes} = xpcall(${vRun}, function(err)
-    return "[Loader Wrapper] Protected VM fault: " .. tostring(err)
+    return "[0x2] Execution fault: " .. tostring(err)
   end, ...)
   if not ${vOk} then
     return error(${vRes}, 0)
@@ -446,6 +451,7 @@ export function obfuscateLuaStandalone(params: {
         inputBytes > MAX_AZT_AST_BYTES
           ? 'Large Payload Streaming Wrapper (>2 MB)'
           : 'Streaming XOR + Shuffled Base64',
+      watermarkComment: '-- protected by keystone Lua',
     });
     return {
       engine: 'streaming',
@@ -477,27 +483,27 @@ export function obfuscateLuaStandalone(params: {
   });
 
   if (requestedEngine === 'azt_wrapper') {
-    const vRun = randomLuaIdent('azt_entry');
-    const vGuard = randomLuaIdent('azt_guard');
-    const vOk = randomLuaIdent('ok');
-    const vRes = randomLuaIdent('res');
+    const vRun = randomLuaIdent();
+    const vGuard = randomLuaIdent();
+    const vOk = randomLuaIdent();
+    const vRes = randomLuaIdent();
+    const innerAztCode = aztResult.code.replace(/^-- protected by keystone Lua\r?\n/, '');
 
-    const wrappedCode = `-- Obfuscated with AZT Obfuscator + Sandboxed Loader Wrapper
--- Tokens: ${aztResult.stats.tokenCount} | Pool: ${aztResult.stats.constantPoolSize} | IR Ops: ${aztResult.stats.irInstructionCount}
+    const wrappedCode = `-- protected by keystone Lua
 return (function(...)
   local function ${vGuard}()
     if type(pcall) ~= "function" or type(setmetatable) ~= "function" then
-      return error("[403] Loader Wrapper environment check failed", 0)
+      return error("[403] Environment check failed", 0)
     end
   end
   ${vGuard}()
 
   local function ${vRun}(...)
-${aztResult.code}
+${innerAztCode}
   end
 
   local ${vOk}, ${vRes} = xpcall(${vRun}, function(err)
-    return "[Loader Wrapper] Protected VM fault: " .. tostring(err)
+    return "[0x2] Execution fault: " .. tostring(err)
   end, ...)
   if not ${vOk} then
     return error(${vRes}, 0)
@@ -821,7 +827,7 @@ export function render403UnauthorizedHtml(params: {
         </div>
 
         <footer class="footer">
-          <span>Multi-Layer Azt-Obfuscator VM Protection Active</span>
+          <span>Protected Endpoint Active</span>
           <span>PC &amp; Mobile Protected Endpoint</span>
         </footer>
       </section>

@@ -182,7 +182,7 @@ export function ProtectionInspector({
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 p-1 bg-[#0B0E14] border border-[#252E42] rounded-lg">
                 <button
                   type="button"
@@ -253,7 +253,7 @@ export function ProtectionInspector({
                 to the Protected Loader trap if tampered.
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => runSimulation('layer2')}

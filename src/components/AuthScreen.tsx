@@ -15,9 +15,50 @@ import {
 
 interface AuthScreenProps {
   onAuthenticated: (session: AuthSessionResponse, notice?: string | null) => void;
+  onAuthBusyChange?: (busy: boolean) => void;
 }
 
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
+function formatAuthError(err: unknown, fallback: string): string {
+  const code = (err as { code?: string })?.code || '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before finishing.';
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in popup request was superseded. Please click Continue with Google once.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return `Google sign-in requires "${host}" to be listed under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is not enabled in Firebase Authentication yet. Enable Google under Sign-in method in Firebase Console.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Google authentication. Check your connection and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
+    case 'auth/internal-error':
+      return 'Google sign-in encountered a temporary authentication error. Please try again.';
+    default:
+      break;
+  }
+
+  if (err instanceof Error) {
+    try {
+      const parsed = JSON.parse(err.message) as { error?: string; path?: string };
+      if (parsed && parsed.error) {
+        return `Profile sync failed: ${parsed.error}`;
+      }
+    } catch {
+      // Plain error message
+    }
+    return err.message || fallback;
+  }
+
+  return fallback;
+}
+
+export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -28,6 +69,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   async function handleGoogleLogin() {
     setErrorMsg(null);
     setBusyProvider('google');
+    onAuthBusyChange?.(true);
     try {
       const user = await signInWithGooglePopup();
       const idToken = await user.getIdToken();
@@ -35,13 +77,9 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       await syncFirebaseProfileToFirestore(user, session.profile.hasProfilePassword);
       onAuthenticated(session);
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMsg('Google sign-in popup was closed before finishing.');
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
-      }
+      setErrorMsg(formatAuthError(err, 'Google sign-in failed.'));
     } finally {
+      onAuthBusyChange?.(false);
       setBusyProvider(null);
     }
   }
@@ -57,6 +95,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
     }
 
     setBusyProvider('password');
+    onAuthBusyChange?.(true);
     try {
       if (mode === 'signup') {
         if (!displayName.trim()) {
@@ -120,8 +159,9 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         onAuthenticated(session);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
+      setErrorMsg(formatAuthError(err, 'Authentication failed.'));
     } finally {
+      onAuthBusyChange?.(false);
       setBusyProvider(null);
     }
   }
@@ -171,9 +211,9 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               type="button"
               disabled={busyProvider !== null}
               onClick={handleGoogleLogin}
-              className="w-full flex items-center justify-between px-4 py-3 rounded-lg bg-slate-100 hover:bg-white text-slate-950 font-semibold text-sm transition-colors disabled:opacity-60"
+              className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-lg bg-slate-100 hover:bg-white text-slate-950 font-semibold text-sm transition-colors disabled:opacity-60"
             >
-              <span className="flex items-center gap-3 whitespace-nowrap">
+              <span className="flex items-center gap-3 min-w-0">
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     fill="#4285F4"
@@ -192,7 +232,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                     d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                   />
                 </svg>
-                <span>
+                <span className="truncate">
                   {busyProvider === 'google' ? 'Connecting to Google...' : 'Continue with Google'}
                 </span>
               </span>

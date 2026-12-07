@@ -461,6 +461,17 @@ export function CreateLoadstringPanel({
               <pre className="p-3.5 bg-[#0B0E14] border border-[#252E42] rounded-lg font-mono text-xs text-slate-100 overflow-x-auto whitespace-pre-wrap break-all">
                 {displayedLoadstring}
               </pre>
+              {typeof window !== 'undefined' &&
+                window.location.hostname.startsWith('ais-dev-') && (
+                  <p className="mt-2 p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200 leading-relaxed">
+                    You are currently on the private AI Studio developer preview URL (
+                    <span className="font-mono">ais-dev-…</span>), which requires Google login
+                    cookies and blocks external Roblox executor{' '}
+                    <span className="font-mono">HttpGet</span> requests. Publish the app first and
+                    generate/copy the loadstring from your public URL so Roblox executors can fetch
+                    it.
+                  </p>
+                )}
             </div>
 
             <div className="pt-2 space-y-2.5 text-xs text-slate-300 border-t border-[#252E42]">

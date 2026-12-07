@@ -67,6 +67,8 @@ export interface ObfuscateResult {
   engine: ObfuscatorEngine;
   engineLabel: string;
   code: string;
+  truncatedPreview?: boolean;
+  downloadToken?: string;
   elapsedMs: number;
   inputBytes: number;
   outputBytes: number;

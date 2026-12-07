@@ -351,25 +351,215 @@ export async function simulateLayer(
   return readJsonSafe<LayerSimulationResult>(res);
 }
 
+async function uploadRawChunks(
+  token: string,
+  payloadBytes: Uint8Array,
+  onProgress?: (percent: number, stage: string) => void
+): Promise<string> {
+  const uploadId = createRandomUploadId();
+  const totalChunks = Math.ceil(payloadBytes.byteLength / CHUNK_SIZE_BYTES);
+
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * CHUNK_SIZE_BYTES;
+    const end = Math.min(payloadBytes.byteLength, start + CHUNK_SIZE_BYTES);
+    const slice = payloadBytes.slice(start, end);
+
+    onProgress?.(
+      Math.round(((i + 0.5) / totalChunks) * 80),
+      `Uploading chunk ${i + 1} of ${totalChunks}...`
+    );
+
+    const chunkRes = await fetch('/api/scripts/upload-chunk', {
+      method: 'POST',
+      headers: authHeaders(token, {
+        'Content-Type': 'application/octet-stream',
+        'X-Upload-Id': uploadId,
+        'X-Chunk-Index': String(i),
+        'X-Total-Chunks': String(totalChunks),
+      }),
+      body: slice,
+    });
+    const chunkData = await readJsonSafe<{ error?: string }>(chunkRes);
+    if (!chunkRes.ok) {
+      throw new Error(chunkData.error || `Failed uploading chunk ${i + 1}`);
+    }
+  }
+
+  return uploadId;
+}
+
 export async function obfuscateLuaCode(
   token: string,
   payload: {
-    code: string;
+    code?: string;
+    file?: File | null;
     engine: ObfuscatorEngine;
     seed?: string;
     enableAntiTamper: boolean;
     enableAntiHook: boolean;
     enableAntiDump: boolean;
-  }
+  },
+  onProgress?: (percent: number, stage: string) => void
 ): Promise<ObfuscateResult> {
+  if (payload.file) {
+    if (payload.file.size > MAX_UPLOAD_BYTES) {
+      throw new Error('Uploaded file exceeds the 40 MB maximum limit.');
+    }
+    if (payload.file.size === 0) {
+      throw new Error('Selected Lua file is empty.');
+    }
+
+    if (payload.file.size > CHUNK_SIZE_BYTES) {
+      const buf = new Uint8Array(await payload.file.arrayBuffer());
+      const uploadId = await uploadRawChunks(token, buf, onProgress);
+      onProgress?.(90, 'Obfuscating uploaded script...');
+
+      const completeRes = await fetch('/api/obfuscate/upload-complete', {
+        method: 'POST',
+        headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          uploadId,
+          engine: payload.engine,
+          seed: payload.seed,
+          enableAntiTamper: payload.enableAntiTamper,
+          enableAntiHook: payload.enableAntiHook,
+          enableAntiDump: payload.enableAntiDump,
+        }),
+      });
+      const completeData = await readJsonSafe<ObfuscateResult & { error?: string }>(completeRes);
+      if (!completeRes.ok || !completeData.code) {
+        throw new Error(completeData.error || 'Failed to obfuscate uploaded Lua file');
+      }
+      onProgress?.(100, 'Complete');
+      return completeData;
+    }
+
+    onProgress?.(50, 'Uploading & obfuscating file...');
+    const form = new FormData();
+    form.append('file', payload.file);
+    form.append('engine', payload.engine);
+    if (payload.seed) form.append('seed', payload.seed);
+    form.append('enableAntiTamper', String(payload.enableAntiTamper));
+    form.append('enableAntiHook', String(payload.enableAntiHook));
+    form.append('enableAntiDump', String(payload.enableAntiDump));
+
+    const res = await fetch('/api/obfuscate', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: form,
+    });
+    const data = await readJsonSafe<ObfuscateResult & { error?: string }>(res);
+    if (!res.ok || !data.code) {
+      throw new Error(data.error || 'Failed to obfuscate Lua file');
+    }
+    onProgress?.(100, 'Complete');
+    return data;
+  }
+
+  const code = payload.code || '';
+  const encoded = new TextEncoder().encode(code);
+  if (encoded.byteLength > MAX_UPLOAD_BYTES) {
+    throw new Error('Input script exceeds the 40 MB maximum limit.');
+  }
+
+  if (encoded.byteLength > CHUNK_SIZE_BYTES) {
+    const uploadId = await uploadRawChunks(token, encoded, onProgress);
+    onProgress?.(90, 'Obfuscating script...');
+    const completeRes = await fetch('/api/obfuscate/upload-complete', {
+      method: 'POST',
+      headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        uploadId,
+        engine: payload.engine,
+        seed: payload.seed,
+        enableAntiTamper: payload.enableAntiTamper,
+        enableAntiHook: payload.enableAntiHook,
+        enableAntiDump: payload.enableAntiDump,
+      }),
+    });
+    const completeData = await readJsonSafe<ObfuscateResult & { error?: string }>(completeRes);
+    if (!completeRes.ok || !completeData.code) {
+      throw new Error(completeData.error || 'Failed to obfuscate Lua code');
+    }
+    onProgress?.(100, 'Complete');
+    return completeData;
+  }
+
+  onProgress?.(50, 'Compiling & obfuscating...');
   const res = await fetch('/api/obfuscate', {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      code,
+      engine: payload.engine,
+      seed: payload.seed,
+      enableAntiTamper: payload.enableAntiTamper,
+      enableAntiHook: payload.enableAntiHook,
+      enableAntiDump: payload.enableAntiDump,
+    }),
   });
   const data = await readJsonSafe<ObfuscateResult & { error?: string }>(res);
   if (!res.ok || !data.code) {
     throw new Error(data.error || 'Failed to obfuscate Lua code');
   }
+  onProgress?.(100, 'Complete');
   return data;
+}
+
+const DOWNLOAD_SLICE_BYTES = 8 * 1024 * 1024;
+
+async function fetchObfuscatedBufferChunks(
+  token: string,
+  downloadToken: string,
+  expectedBytes: number
+): Promise<ArrayBuffer[]> {
+  const parts: ArrayBuffer[] = [];
+  let offset = 0;
+  let totalBytes = expectedBytes > 0 ? expectedBytes : DOWNLOAD_SLICE_BYTES;
+
+  while (offset < totalBytes || parts.length === 0) {
+    const res = await fetch(
+      `/api/obfuscate/download/${encodeURIComponent(downloadToken)}?offset=${offset}&length=${DOWNLOAD_SLICE_BYTES}`,
+      { headers: authHeaders(token) }
+    );
+    if (!res.ok) {
+      const errData = await readJsonSafe<{ error?: string }>(res).catch(() => ({
+        error: `Download failed (HTTP ${res.status})`,
+      }));
+      throw new Error(errData.error || `Failed to download obfuscated payload (HTTP ${res.status})`);
+    }
+    const headerTotal = Number(res.headers.get('X-Total-Bytes'));
+    if (Number.isFinite(headerTotal) && headerTotal > 0) {
+      totalBytes = headerTotal;
+    }
+    const chunk = await res.arrayBuffer();
+    if (chunk.byteLength === 0) break;
+    parts.push(chunk);
+    offset += chunk.byteLength;
+    if (offset >= totalBytes) break;
+  }
+
+  return parts;
+}
+
+export async function fetchFullObfuscatedBlob(
+  token: string,
+  result: ObfuscateResult
+): Promise<Blob> {
+  if (!result.downloadToken) {
+    return new Blob([result.code], { type: 'text/plain;charset=utf-8' });
+  }
+  const parts = await fetchObfuscatedBufferChunks(token, result.downloadToken, result.outputBytes);
+  return new Blob(parts, { type: 'text/plain;charset=utf-8' });
+}
+
+export async function fetchFullObfuscatedCode(
+  token: string,
+  result: ObfuscateResult
+): Promise<string> {
+  if (!result.downloadToken) {
+    return result.code;
+  }
+  const blob = await fetchFullObfuscatedBlob(token, result);
+  return blob.text();
 }

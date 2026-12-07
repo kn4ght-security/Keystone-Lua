@@ -80,7 +80,7 @@ export class IRCompiler {
   public compileChunkToIR(chunk: ChunkNode, constants: ConstantPoolEntry[]): IRProto {
     const rootProto: IRProto = {
       id: this.protoCounter++,
-      name: "@azt_main_chunk",
+      name: "@main",
       numParams: 0,
       isVararg: true,
       maxStackSize: 64,

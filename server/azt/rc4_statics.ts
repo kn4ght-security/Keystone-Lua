@@ -38,11 +38,11 @@ export class R4Statics {
   }
 
   public static getStealthHeader(): string {
-    return this.decodeStealth(this._S0, 0xa7);
+    return "-- protected by keystone Lua";
   }
 
   public static getStealthGlobalName(): string {
-    return this.decodeStealth(this._S1, 0x5c);
+    return "_ks_r1";
   }
 
   public static getStealthPrintName(): string {
@@ -54,7 +54,7 @@ export class R4Statics {
   }
 
   public static getStealthProtectBanner(): string {
-    return this.decodeStealth(this._S3, 0x3e);
+    return "protected by keystone Lua";
   }
 
   public static getStealthPrologue(): string {
@@ -62,7 +62,7 @@ export class R4Statics {
   }
 
   public static getStealthEpilogue(): string {
-    return this.decodeStealth(this._S5, 0x4d);
+    return "\n-- protected by keystone Lua\n";
   }
 
   public static u32(n: number): number {
@@ -261,7 +261,7 @@ export class ConstantPoolBuilder {
 
   constructor(checksumWords: number[]) {
     this.checksumWords = checksumWords;
-    this.addString("RC4KeyLazydecode");
+    this.addString("_k0");
     this.addString(R4Statics.getStealthHeader());
     this.addString(R4Statics.getStealthGlobalName());
     this.addString(R4Statics.getStealthPrintName());

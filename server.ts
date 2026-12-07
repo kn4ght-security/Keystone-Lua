@@ -53,12 +53,23 @@ const consumedNonces = new Map<string, number>();
 
 // Temporary chunked upload sessions for large scripts up to 40 MB (avoids 32 MB proxy cap)
 interface PendingUpload {
+  uid: string;
   chunks: Map<number, Buffer>;
   totalChunks: number;
   totalBytes: number;
   expiresAt: number;
 }
 const pendingUploads = new Map<string, PendingUpload>();
+
+// Temporary download buffers for oversized obfuscated outputs (> 12 MB)
+interface PendingObfuscatedDownload {
+  uid: string;
+  content: Buffer;
+  expiresAt: number;
+}
+const pendingObfuscatedDownloads = new Map<string, PendingObfuscatedDownload>();
+const INLINE_OBFUSCATE_RESPONSE_BYTES = 12 * 1024 * 1024;
+const OBFUSCATE_DOWNLOAD_SLICE_MAX = 12 * 1024 * 1024;
 
 function cleanupExpiredState(): void {
   const now = Date.now();
@@ -70,6 +81,11 @@ function cleanupExpiredState(): void {
   for (const [uploadId, entry] of pendingUploads.entries()) {
     if (entry.expiresAt < now) {
       pendingUploads.delete(uploadId);
+    }
+  }
+  for (const [downloadToken, entry] of pendingObfuscatedDownloads.entries()) {
+    if (entry.expiresAt < now) {
+      pendingObfuscatedDownloads.delete(downloadToken);
     }
   }
 }
@@ -132,10 +148,8 @@ function isBrowserRequest(req: Request): boolean {
   const secFetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
   const secFetchMode = String(req.headers['sec-fetch-mode'] || '').toLowerCase();
 
-  // Real browser document/iframe navigation always sends Accept: text/html or Sec-Fetch navigation headers
+  // Real browser document/iframe navigations send Sec-Fetch navigation headers
   if (
-    accept.includes('text/html') ||
-    accept.includes('application/xhtml+xml') ||
     secFetchDest === 'document' ||
     secFetchDest === 'iframe' ||
     secFetchMode === 'navigate'
@@ -143,7 +157,7 @@ function isBrowserRequest(req: Request): boolean {
     return true;
   }
 
-  // Roblox / executor User-Agents with non-HTML Accept
+  // Roblox / executor User-Agents always bypass Layer 1 even if WinInet/OkHttp includes text/html in Accept
   if (
     ua.includes('roblox') ||
     ua.includes('wininet') ||
@@ -157,9 +171,26 @@ function isBrowserRequest(req: Request): boolean {
     ua.includes('hydrogen') ||
     ua.includes('arceus') ||
     ua.includes('xeno') ||
+    ua.includes('swift') ||
+    ua.includes('awp') ||
+    ua.includes('zenith') ||
+    ua.includes('velocity') ||
+    ua.includes('valex') ||
+    ua.includes('ronix') ||
+    ua.includes('bunni') ||
+    ua.includes('argon') ||
+    ua.includes('celery') ||
+    ua.includes('nezur') ||
+    ua.includes('zorara') ||
+    ua.includes('okhttp') ||
     ua.includes('keystone-lua')
   ) {
     return false;
+  }
+
+  // Standard browsers without Sec-Fetch headers still send Accept: text/html
+  if (accept.includes('text/html') || accept.includes('application/xhtml+xml')) {
+    return true;
   }
 
   return false;
@@ -330,7 +361,7 @@ async function startServer(): Promise<void> {
     '/api/scripts/upload-chunk',
     requireWorkspaceAuth,
     express.raw({ type: 'application/octet-stream', limit: '6mb' }),
-    (req, res) => {
+    (req: AuthedRequest, res) => {
       const uploadId = String(req.headers['x-upload-id'] || '').trim();
       const chunkIndex = Number(req.headers['x-chunk-index']);
       const totalChunks = Number(req.headers['x-total-chunks']);
@@ -360,12 +391,16 @@ async function startServer(): Promise<void> {
       let session = pendingUploads.get(uploadId);
       if (!session) {
         session = {
+          uid: req.authUid || 'anonymous',
           chunks: new Map<number, Buffer>(),
           totalChunks,
           totalBytes: 0,
           expiresAt: Date.now() + 10 * 60_000,
         };
         pendingUploads.set(uploadId, session);
+      } else if (session.uid !== (req.authUid || 'anonymous')) {
+        res.status(403).json({ error: 'Upload session belongs to another user.' });
+        return;
       }
 
       const prevChunk = session.chunks.get(chunkIndex);
@@ -385,7 +420,7 @@ async function startServer(): Promise<void> {
     }
   );
 
-  app.post('/api/scripts/upload-complete', requireWorkspaceAuth, (req, res) => {
+  app.post('/api/scripts/upload-complete', requireWorkspaceAuth, (req: AuthedRequest, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const uploadId = typeof body.uploadId === 'string' ? body.uploadId.trim() : '';
     const rawName = typeof body.name === 'string' ? body.name.trim() : '';
@@ -406,6 +441,10 @@ async function startServer(): Promise<void> {
     const session = pendingUploads.get(uploadId);
     if (!session) {
       res.status(400).json({ error: 'Upload session not found or expired.' });
+      return;
+    }
+    if (session.uid !== (req.authUid || 'anonymous')) {
+      res.status(403).json({ error: 'Upload session belongs to another user.' });
       return;
     }
 
@@ -565,29 +604,19 @@ async function startServer(): Promise<void> {
     res.json({ deleted: true });
   });
 
-  // Standalone Lua Obfuscator endpoint (Default: AZT Obfuscator)
-  app.post('/api/obfuscate', requireWorkspaceAuth, (req, res) => {
-    const body = (req.body || {}) as {
-      code?: unknown;
-      engine?: unknown;
-      seed?: unknown;
-      enableAntiTamper?: unknown;
-      enableAntiHook?: unknown;
-      enableAntiDump?: unknown;
-    };
+  function parseBoolOption(val: unknown, fallback: boolean): boolean {
+    if (typeof val === 'boolean') return val;
+    if (val === 'true' || val === '1') return true;
+    if (val === 'false' || val === '0') return false;
+    return fallback;
+  }
 
-    const code = typeof body.code === 'string' ? body.code : '';
-    if (!code.trim()) {
-      res.status(400).json({ error: 'Please paste or upload Lua source code to obfuscate.' });
-      return;
-    }
-
-    const byteLen = Buffer.byteLength(code, 'utf8');
-    if (byteLen > MAX_UPLOAD_BYTES) {
-      res.status(413).json({ error: 'Input script exceeds the 40 MB maximum limit.' });
-      return;
-    }
-
+  function executeStandaloneObfuscation(
+    res: Response,
+    uid: string,
+    source: string,
+    body: Record<string, unknown>
+  ): void {
     const rawEngine = typeof body.engine === 'string' ? body.engine.trim() : 'azt';
     const engine: StandaloneObfuscatorEngine =
       rawEngine === 'azt_wrapper' || rawEngine === 'streaming' ? rawEngine : 'azt';
@@ -604,13 +633,31 @@ async function startServer(): Promise<void> {
 
     try {
       const result = obfuscateLuaStandalone({
-        source: code,
+        source,
         engine,
         seed,
-        enableAntiTamper: typeof body.enableAntiTamper === 'boolean' ? body.enableAntiTamper : true,
-        enableAntiHook: typeof body.enableAntiHook === 'boolean' ? body.enableAntiHook : true,
-        enableAntiDump: typeof body.enableAntiDump === 'boolean' ? body.enableAntiDump : true,
+        enableAntiTamper: parseBoolOption(body.enableAntiTamper, true),
+        enableAntiHook: parseBoolOption(body.enableAntiHook, true),
+        enableAntiDump: parseBoolOption(body.enableAntiDump, true),
       });
+
+      const outputBuf = Buffer.from(result.code, 'utf8');
+      if (outputBuf.byteLength > INLINE_OBFUSCATE_RESPONSE_BYTES) {
+        const downloadToken = crypto.randomBytes(16).toString('hex');
+        pendingObfuscatedDownloads.set(downloadToken, {
+          uid,
+          content: outputBuf,
+          expiresAt: Date.now() + 15 * 60_000,
+        });
+        res.json({
+          ...result,
+          code: result.code.slice(0, 240_000),
+          truncatedPreview: true,
+          downloadToken,
+        });
+        return;
+      }
+
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -620,7 +667,159 @@ async function startServer(): Promise<void> {
             : 'Failed to obfuscate Lua code.',
       });
     }
+  }
+
+  // Standalone Lua Obfuscator endpoint (supports JSON or multipart/form-data up to 40 MB)
+  app.post(
+    '/api/obfuscate',
+    requireWorkspaceAuth,
+    (req, res, next) => {
+      const contentType = req.headers['content-type'] || '';
+      if (contentType.includes('multipart/form-data')) {
+        upload.single('file')(req, res, (err: unknown) => {
+          if (err) {
+            if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+              res.status(413).json({
+                error: 'Uploaded file exceeds the 40 MB maximum size limit.',
+              });
+              return;
+            }
+            res.status(400).json({
+              error: err instanceof Error ? err.message : 'File upload failed',
+            });
+            return;
+          }
+          next();
+        });
+      } else {
+        next();
+      }
+    },
+    (req: AuthedRequest, res) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      let code = '';
+      if (req.file) {
+        if (req.file.buffer.byteLength > MAX_UPLOAD_BYTES) {
+          res.status(413).json({ error: 'Input script exceeds the 40 MB maximum limit.' });
+          return;
+        }
+        code = req.file.buffer.toString('utf8');
+      } else if (typeof body.code === 'string') {
+        code = body.code;
+      }
+
+      if (!code.trim()) {
+        res.status(400).json({ error: 'Please paste or upload Lua source code to obfuscate.' });
+        return;
+      }
+
+      const byteLen = Buffer.byteLength(code, 'utf8');
+      if (byteLen > MAX_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'Input script exceeds the 40 MB maximum limit.' });
+        return;
+      }
+
+      executeStandaloneObfuscation(res, req.authUid || 'anonymous', code, body);
+    }
+  );
+
+  // Finalize chunked upload for Standalone Obfuscator (up to 40 MB)
+  app.post('/api/obfuscate/upload-complete', requireWorkspaceAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const uploadId = typeof body.uploadId === 'string' ? body.uploadId.trim() : '';
+
+    if (!/^[a-f0-9]{16,64}$/.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid upload ID.' });
+      return;
+    }
+
+    const session = pendingUploads.get(uploadId);
+    if (!session) {
+      res.status(400).json({ error: 'Upload session not found or expired.' });
+      return;
+    }
+    if (session.uid !== (req.authUid || 'anonymous')) {
+      res.status(403).json({ error: 'Upload session belongs to another user.' });
+      return;
+    }
+
+    const ordered: Buffer[] = [];
+    for (let i = 0; i < session.totalChunks; i++) {
+      const part = session.chunks.get(i);
+      if (!part) {
+        res.status(400).json({ error: `Missing upload chunk ${i + 1} of ${session.totalChunks}` });
+        return;
+      }
+      ordered.push(part);
+    }
+
+    pendingUploads.delete(uploadId);
+    const fullBuffer = Buffer.concat(ordered);
+    if (fullBuffer.byteLength === 0) {
+      res.status(400).json({ error: 'Uploaded payload is empty.' });
+      return;
+    }
+    if (fullBuffer.byteLength > MAX_UPLOAD_BYTES) {
+      res.status(413).json({ error: 'Input script exceeds the 40 MB maximum limit.' });
+      return;
+    }
+
+    const code = fullBuffer.toString('utf8');
+    if (!code.trim()) {
+      res.status(400).json({ error: 'Uploaded Lua file is empty.' });
+      return;
+    }
+
+    executeStandaloneObfuscation(res, req.authUid || 'anonymous', code, body);
   });
+
+  // Chunked download endpoint for oversized obfuscated outputs (> 12 MB)
+  app.get(
+    '/api/obfuscate/download/:downloadToken',
+    requireWorkspaceAuth,
+    (req: AuthedRequest, res) => {
+      const downloadToken = String(req.params.downloadToken || '').trim();
+      if (!/^[a-f0-9]{32}$/.test(downloadToken)) {
+        res.status(400).json({ error: 'Invalid download token.' });
+        return;
+      }
+
+      const entry = pendingObfuscatedDownloads.get(downloadToken);
+      if (!entry || entry.expiresAt < Date.now()) {
+        pendingObfuscatedDownloads.delete(downloadToken);
+        res.status(404).json({ error: 'Obfuscated output expired. Please re-run obfuscation.' });
+        return;
+      }
+      if (entry.uid !== (req.authUid || 'anonymous')) {
+        res.status(403).json({ error: 'Download token belongs to another user.' });
+        return;
+      }
+
+      const totalBytes = entry.content.byteLength;
+      const rawOffset = Number(req.query.offset ?? 0);
+      const rawLength = Number(req.query.length ?? 8 * 1024 * 1024);
+
+      if (!Number.isInteger(rawOffset) || rawOffset < 0 || rawOffset > totalBytes) {
+        res.status(400).json({ error: 'Invalid byte offset.' });
+        return;
+      }
+      if (!Number.isInteger(rawLength) || rawLength <= 0) {
+        res.status(400).json({ error: 'Invalid slice length.' });
+        return;
+      }
+
+      const boundedLength = Math.min(rawLength, OBFUSCATE_DOWNLOAD_SLICE_MAX);
+      const end = Math.min(totalBytes, rawOffset + boundedLength);
+      const slice = entry.content.subarray(rawOffset, end);
+
+      res
+        .status(200)
+        .setHeader('Cache-Control', 'no-store')
+        .setHeader('Content-Type', 'application/octet-stream')
+        .setHeader('X-Total-Bytes', String(totalBytes))
+        .send(slice);
+    }
+  );
 
   app.get('/api/logs', requireWorkspaceAuth, (_req, res) => {
     res.json({ logs: listAccessLogs() });

@@ -1,6 +1,18 @@
-import { Check, Copy, Download, FileCode2, Shield, Upload } from 'lucide-react';
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { MAX_UPLOAD_BYTES, formatBytes, obfuscateLuaCode } from '../api';
+import { Check, Copy, Download, FileCode2, Shield, Upload, X } from 'lucide-react';
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
+import {
+  MAX_UPLOAD_BYTES,
+  fetchFullObfuscatedBlob,
+  fetchFullObfuscatedCode,
+  formatBytes,
+  obfuscateLuaCode,
+} from '../api';
 import type { ObfuscateResult, ObfuscatorEngine } from '../types';
 
 interface ObfuscatorPanelProps {
@@ -32,92 +44,160 @@ const MAX_PREVIEW_CHARS = 240_000;
 export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelProps) {
   const [engine, setEngine] = useState<ObfuscatorEngine>('azt');
   const [sourceCode, setSourceCode] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const [seedInput, setSeedInput] = useState('');
   const [enableAntiTamper, setEnableAntiTamper] = useState(true);
   const [enableAntiHook, setEnableAntiHook] = useState(true);
   const [enableAntiDump, setEnableAntiDump] = useState(true);
 
   const [busy, setBusy] = useState(false);
+  const [progressText, setProgressText] = useState<string | null>(null);
+  const [exportingAction, setExportingAction] = useState<'copy' | 'download' | 'host' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ObfuscateResult | null>(null);
   const [copied, setCopied] = useState(false);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const inputBytes = new TextEncoder().encode(sourceCode).length;
+  const pastedBytes = new TextEncoder().encode(sourceCode).length;
+  const activePayloadBytes = selectedFile ? selectedFile.size : pastedBytes;
+  const sizePercent = Math.min(100, (activePayloadBytes / MAX_UPLOAD_BYTES) * 100);
 
-  async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
+  function handleFilePick(file: File | undefined) {
     setError(null);
-    const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > MAX_UPLOAD_BYTES) {
-      setError(`File exceeds the 40 MB maximum limit (${formatBytes(file.size)}).`);
+      setError(
+        `File "${file.name}" is ${formatBytes(file.size)}, which exceeds the 40 MB maximum limit.`
+      );
+      setSelectedFile(null);
+      if (fileRef.current) fileRef.current.value = '';
       return;
     }
     if (file.size === 0) {
       setError('Selected Lua file is empty.');
+      setSelectedFile(null);
+      if (fileRef.current) fileRef.current.value = '';
       return;
     }
-    const text = await file.text();
-    setSourceCode(text);
+    setSelectedFile(file);
     if (file.size > 2 * 1024 * 1024) {
       setEngine('streaming');
     }
+  }
+
+  function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
+    handleFilePick(e.target.files?.[0]);
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragActive(false);
+    handleFilePick(e.dataTransfer.files?.[0]);
   }
 
   async function handleObfuscate(e: FormEvent) {
     e.preventDefault();
     setError(null);
 
-    if (!sourceCode.trim()) {
-      setError('Please paste Lua code or load a .lua file to obfuscate.');
+    if (!selectedFile && !sourceCode.trim()) {
+      setError('Please upload a .lua file (max 40 MB) or paste Lua code to obfuscate.');
       return;
     }
-    if (inputBytes > MAX_UPLOAD_BYTES) {
+    if (activePayloadBytes > MAX_UPLOAD_BYTES) {
       setError('Input script exceeds the 40 MB maximum limit.');
       return;
     }
 
     setBusy(true);
+    setProgressText(selectedFile ? 'Preparing file upload...' : 'Obfuscating...');
     try {
-      const res = await obfuscateLuaCode(token, {
-        code: sourceCode,
-        engine,
-        seed: seedInput.trim() || undefined,
-        enableAntiTamper,
-        enableAntiHook,
-        enableAntiDump,
-      });
+      const res = await obfuscateLuaCode(
+        token,
+        {
+          file: selectedFile,
+          code: selectedFile ? undefined : sourceCode,
+          engine,
+          seed: seedInput.trim() || undefined,
+          enableAntiTamper,
+          enableAntiHook,
+          enableAntiDump,
+        },
+        (percent, stage) => {
+          setProgressText(`${stage} (${percent}%)`);
+        }
+      );
       setResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Obfuscation failed.');
     } finally {
       setBusy(false);
+      setProgressText(null);
     }
   }
 
-  function handleCopyOutput() {
+  async function handleCopyOutput() {
     if (!result || !navigator.clipboard) return;
-    navigator.clipboard.writeText(result.code).then(() => {
+    setError(null);
+    setExportingAction('copy');
+    try {
+      const fullCode = await fetchFullObfuscatedCode(token, result);
+      await navigator.clipboard.writeText(fullCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
-    });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to copy obfuscated output.');
+    } finally {
+      setExportingAction(null);
+    }
   }
 
-  function handleDownloadLua() {
+  async function handleDownloadLua() {
     if (!result) return;
-    const blob = new Blob([result.code], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `obfuscated-${result.engine}.lua`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    setError(null);
+    setExportingAction('download');
+    try {
+      const blob = await fetchFullObfuscatedBlob(token, result);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `obfuscated-${result.engine}.lua`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download obfuscated .lua file.');
+    } finally {
+      setExportingAction(null);
+    }
   }
 
+  async function handleHostLoadstring() {
+    if (!result) return;
+    setError(null);
+    if (result.outputBytes > MAX_UPLOAD_BYTES) {
+      setError(
+        `Obfuscated output is ${formatBytes(result.outputBytes)}, which exceeds the 40 MB loadstring limit. Upload your original file directly in Create Loadstring — Layer 3 obfuscates it automatically.`
+      );
+      return;
+    }
+    setExportingAction('host');
+    try {
+      const fullCode = await fetchFullObfuscatedCode(token, result);
+      onUseInLoadstring(fullCode);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load obfuscated script for hosting.');
+    } finally {
+      setExportingAction(null);
+    }
+  }
+
+  const isTruncated = Boolean(
+    result && (result.truncatedPreview || result.code.length > MAX_PREVIEW_CHARS)
+  );
   const outputPreview =
-    result && result.code.length > MAX_PREVIEW_CHARS
+    result && isTruncated
       ? `${result.code.slice(0, MAX_PREVIEW_CHARS)}\n\n-- [Preview truncated at 240 KB; Copy Code and Download .lua export the full ${formatBytes(result.outputBytes)} payload]`
       : result?.code || '';
 
@@ -132,11 +212,48 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <div>
             <h2 className="text-xl font-semibold text-slate-100">Lua Obfuscator</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Default engine: AZT Obfuscator (Luau AST, Polymorphic IR VM &amp; RC4 encryption).
+              Upload up to 40 MB or paste Lua source. Default: AZT Obfuscator (Luau AST &amp; IR VM).
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedFile(null);
+              if (fileRef.current) fileRef.current.value = '';
+              setSourceCode(SAMPLE_OBFUSCATOR_LUA);
+              setError(null);
+            }}
+            className="px-3 py-2 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0"
+          >
+            Load Sample
+          </button>
+        </div>
+
+        {/* Upload File (40 MB Max Limit) */}
+        <div>
+          <div className="flex items-center justify-between gap-4 mb-1.5">
+            <label className="text-xs font-medium text-slate-300">
+              Upload Lua File (40 MB Max Limit)
+            </label>
+            <span className="text-xs font-mono tabular-nums text-slate-400">
+              {formatBytes(activePayloadBytes)} / 40.00 MB
+            </span>
+          </div>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDrop}
+            className={`rounded-lg border border-dashed p-4 transition-colors ${
+              dragActive
+                ? 'border-sky-400 bg-sky-400/5'
+                : 'border-[#252E42] bg-[#0B0E14] hover:border-slate-500'
+            }`}
+          >
             <input
               ref={fileRef}
               type="file"
@@ -145,19 +262,64 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               className="hidden"
               id="obfuscator-file-input"
             />
-            <label
-              htmlFor="obfuscator-file-input"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-3.5 h-3.5" /> Load File
-            </label>
-            <button
-              type="button"
-              onClick={() => setSourceCode(SAMPLE_OBFUSCATOR_LUA)}
-              className="px-3 py-2 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0"
-            >
-              Load Sample
-            </button>
+
+            {selectedFile ? (
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <FileCode2 className="w-5 h-5 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-100 truncate">
+                      {selectedFile.name}
+                    </p>
+                    <p className="text-xs font-mono tabular-nums text-slate-400">
+                      {formatBytes(selectedFile.size)} · Ready to obfuscate
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedFile(null);
+                    if (fileRef.current) fileRef.current.value = '';
+                  }}
+                  aria-label="Remove uploaded file"
+                  className="p-2 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-[#171D2B]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+                <div className="flex items-center gap-3 text-left">
+                  <Upload className="w-5 h-5 text-slate-400 shrink-0" />
+                  <div>
+                    <p className="text-sm text-slate-200">
+                      Drop a <span className="font-mono">.lua</span>,{' '}
+                      <span className="font-mono">.luau</span>, or{' '}
+                      <span className="font-mono">.txt</span> file here
+                    </p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Maximum file size enforced at 40 MB (41,943,040 bytes)
+                    </p>
+                  </div>
+                </div>
+                <label
+                  htmlFor="obfuscator-file-input"
+                  className="px-4 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Browse File
+                </label>
+              </div>
+            )}
+
+            <div className="mt-3 h-1.5 w-full bg-[#171D2B] rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all ${
+                  sizePercent > 90 ? 'bg-amber-500' : 'bg-sky-400'
+                }`}
+                style={{ width: `${Math.max(activePayloadBytes > 0 ? 2 : 0, sizePercent)}%` }}
+              />
+            </div>
           </div>
         </div>
 
@@ -232,17 +394,18 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
         <div>
           <div className="flex items-center justify-between gap-4 mb-1.5">
             <label htmlFor="obf-source-code" className="text-xs font-medium text-slate-300">
-              Lua Source Input
+              Pasted Lua Source
             </label>
             <div className="flex items-center gap-3 text-xs text-slate-400">
-              <span className="font-mono tabular-nums">{formatBytes(inputBytes)}</span>
-              {sourceCode && (
+              <span>
+                {selectedFile
+                  ? 'Uploaded file takes priority over pasted text'
+                  : formatBytes(pastedBytes)}
+              </span>
+              {!selectedFile && sourceCode && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSourceCode('');
-                    if (fileRef.current) fileRef.current.value = '';
-                  }}
+                  onClick={() => setSourceCode('')}
                   className="text-slate-400 hover:text-slate-200"
                 >
                   Clear
@@ -253,11 +416,12 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
 
           <textarea
             id="obf-source-code"
-            rows={13}
+            rows={10}
             value={sourceCode}
             onChange={(e) => setSourceCode(e.target.value)}
+            disabled={Boolean(selectedFile)}
             placeholder="-- Paste your Lua or Luau script here..."
-            className="w-full px-3.5 py-3 font-mono text-xs leading-relaxed bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400"
+            className="w-full px-3.5 py-3 font-mono text-xs leading-relaxed bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-400 disabled:opacity-50"
           />
         </div>
 
@@ -270,16 +434,18 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-4 pt-1">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
           <span className="text-xs text-slate-400">
-            {inputBytes > 2 * 1024 * 1024
-              ? 'Payloads over 2 MB automatically use Streaming XOR.'
-              : 'AZT Obfuscator compiles up to 2 MB directly into VM bytecode.'}
+            {busy && progressText
+              ? progressText
+              : activePayloadBytes > 2 * 1024 * 1024
+                ? 'Payloads over 2 MB automatically use Streaming XOR.'
+                : 'AZT Obfuscator compiles up to 2 MB directly into VM bytecode.'}
           </span>
           <button
             type="submit"
             disabled={busy}
-            className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
             {busy ? 'Obfuscating...' : 'Obfuscate Lua'}
           </button>
@@ -299,11 +465,12 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           </div>
 
           {result && (
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={exportingAction !== null}
                 onClick={handleCopyOutput}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0 disabled:opacity-60"
               >
                 {copied ? (
                   <>
@@ -311,23 +478,28 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" /> Copy Code
+                    <Copy className="w-3.5 h-3.5" />{' '}
+                    {exportingAction === 'copy' ? 'Fetching...' : 'Copy Code'}
                   </>
                 )}
               </button>
               <button
                 type="button"
+                disabled={exportingAction !== null}
                 onClick={handleDownloadLua}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <Download className="w-3.5 h-3.5" /> Download .lua
+                <Download className="w-3.5 h-3.5" />{' '}
+                {exportingAction === 'download' ? 'Preparing...' : 'Download .lua'}
               </button>
               <button
                 type="button"
-                onClick={() => onUseInLoadstring(result.code)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg whitespace-nowrap shrink-0"
+                disabled={exportingAction !== null}
+                onClick={handleHostLoadstring}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <FileCode2 className="w-3.5 h-3.5" /> Host Loadstring
+                <FileCode2 className="w-3.5 h-3.5" />{' '}
+                {exportingAction === 'host' ? 'Loading...' : 'Host Loadstring'}
               </button>
             </div>
           )}
@@ -338,9 +510,8 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
             <Shield className="w-8 h-8 text-slate-500 mx-auto" />
             <p className="text-sm font-medium text-slate-200">No obfuscated output yet</p>
             <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">
-              Paste your Lua script on the left and click{' '}
-              <span className="text-slate-200 font-medium">Obfuscate Lua</span> to protect it with
-              AZT Obfuscator.
+              Upload a Lua file (up to 40 MB) or paste your script on the left and click{' '}
+              <span className="text-slate-200 font-medium">Obfuscate Lua</span>.
             </p>
           </div>
         ) : (

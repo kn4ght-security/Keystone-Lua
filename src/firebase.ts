@@ -99,77 +99,87 @@ async function testConnection(): Promise<void> {
 }
 void testConnection();
 
+const inFlightProfileSyncs = new Map<string, Promise<void>>();
+
 export async function syncFirebaseProfileToFirestore(
   user: User,
   hasProfilePassword: boolean,
   overrideDisplayName?: string
 ): Promise<void> {
-  const publicPath = `users/${user.uid}`;
-  const privatePath = `users/${user.uid}/private/info`;
-  const publicRef = doc(db, 'users', user.uid);
-  const privateRef = doc(db, 'users', user.uid, 'private', 'info');
-
-  const safeDisplayName = (
-    overrideDisplayName ||
-    user.displayName ||
-    user.email?.split('@')[0] ||
-    'Keystone User'
-  )
-    .trim()
-    .slice(0, 80);
-  const safePhotoUrl = (user.photoURL || '').slice(0, 500);
-  const safeEmail = (user.email || '').trim().toLowerCase().slice(0, 254);
-  const provider = user.providerData.some((p) => p.providerId === 'google.com')
-    ? 'google'
-    : 'password';
-
-  try {
-    const existingPublic = await getDoc(publicRef);
-    if (!existingPublic.exists()) {
-      await setDoc(publicRef, {
-        uid: user.uid,
-        displayName: safeDisplayName,
-        photoURL: safePhotoUrl,
-        provider,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(publicRef, {
-        displayName: safeDisplayName,
-        photoURL: safePhotoUrl,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(
-      err,
-      OperationType.WRITE,
-      publicPath
-    );
+  const existingSync = inFlightProfileSyncs.get(user.uid);
+  if (existingSync) {
+    return existingSync;
   }
 
-  try {
-    const existingPrivate = await getDoc(privateRef);
-    if (!existingPrivate.exists()) {
-      await setDoc(privateRef, {
-        uid: user.uid,
-        email: safeEmail,
-        emailVerified: user.emailVerified,
-        hasProfilePassword,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(privateRef, {
-        email: safeEmail,
-        emailVerified: user.emailVerified,
-        hasProfilePassword,
-        updatedAt: serverTimestamp(),
-      });
+  const syncPromise = (async () => {
+    const publicPath = `users/${user.uid}`;
+    const privatePath = `users/${user.uid}/private/info`;
+    const publicRef = doc(db, 'users', user.uid);
+    const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+
+    const safeDisplayName = (
+      overrideDisplayName ||
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'Keystone User'
+    )
+      .trim()
+      .slice(0, 80);
+    const safePhotoUrl = (user.photoURL || '').slice(0, 500);
+    const safeEmail = (user.email || '').trim().toLowerCase().slice(0, 254);
+    const provider = user.providerData.some((p) => p.providerId === 'google.com')
+      ? 'google'
+      : 'password';
+
+    try {
+      const existingPublic = await getDoc(publicRef);
+      if (!existingPublic.exists()) {
+        await setDoc(publicRef, {
+          uid: user.uid,
+          displayName: safeDisplayName,
+          photoURL: safePhotoUrl,
+          provider,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(publicRef, {
+          displayName: safeDisplayName,
+          photoURL: safePhotoUrl,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, publicPath);
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, privatePath);
-  }
+
+    try {
+      const existingPrivate = await getDoc(privateRef);
+      if (!existingPrivate.exists()) {
+        await setDoc(privateRef, {
+          uid: user.uid,
+          email: safeEmail,
+          emailVerified: user.emailVerified,
+          hasProfilePassword,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(privateRef, {
+          email: safeEmail,
+          emailVerified: user.emailVerified,
+          hasProfilePassword,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, privatePath);
+    }
+  })().finally(() => {
+    inFlightProfileSyncs.delete(user.uid);
+  });
+
+  inFlightProfileSyncs.set(user.uid, syncPromise);
+  return syncPromise;
 }
 
 export async function signInWithGooglePopup(): Promise<User> {

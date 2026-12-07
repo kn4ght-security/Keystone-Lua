@@ -69,8 +69,8 @@ export function KeysManagerPanel({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-          <div className="md:col-span-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-4 items-end">
+          <div className="sm:col-span-2 xl:col-span-4">
             <label htmlFor="key-label" className="block text-xs font-medium text-slate-300 mb-1.5">
               Key Label / User
             </label>
@@ -85,7 +85,7 @@ export function KeysManagerPanel({
             />
           </div>
 
-          <div className="md:col-span-4">
+          <div className="xl:col-span-3">
             <label htmlFor="key-script" className="block text-xs font-medium text-slate-300 mb-1.5">
               Script Scope
             </label>
@@ -104,7 +104,7 @@ export function KeysManagerPanel({
             </select>
           </div>
 
-          <div className="md:col-span-2">
+          <div className="xl:col-span-2">
             <label htmlFor="key-expiry" className="block text-xs font-medium text-slate-300 mb-1.5">
               Expiration
             </label>
@@ -121,7 +121,7 @@ export function KeysManagerPanel({
             </select>
           </div>
 
-          <div className="md:col-span-2">
+          <div className="sm:col-span-2 xl:col-span-3">
             <button
               type="submit"
               disabled={creating}

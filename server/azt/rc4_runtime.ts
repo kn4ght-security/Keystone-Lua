@@ -1,10 +1,14 @@
 // File This Create by AZT Service : https://discord.gg/RneWWcMvG2
 
+import { R4Statics } from "./rc4_statics.ts";
+
 export class RC4Runtime {
   public static generateK3Runtime(): string {
+    const headerLen = Buffer.byteLength(R4Statics.getStealthHeader(), "utf8");
     return [
       "function(k)",
       "local H0=(getfenv and getfenv(0)) or _ENV or _G;",
+      "local _L1=loadstring or load;",
       "if not k[69] then k[69]=function()return {};end;end;if not k[31] then k[31]=function(...)return {n=select(\"#\",...),...};end;end;if not k[116] then local function _bx(a,b)local r,p=0,1;a=a%4294967296;b=b%4294967296;while a>0 or b>0 do local x,y=a%2,b%2;if x~=y then r=r+p;end;a=math.floor(a/2);b=math.floor(b/2);p=p*2;end;return r;end;local function _ba(a,b)local r,p=0,1;a=a%4294967296;b=b%4294967296;while a>0 and b>0 do if a%2==1 and b%2==1 then r=r+p;end;a=math.floor(a/2);b=math.floor(b/2);p=p*2;end;return r;end;k[116]=function(...)local t={...};local r=t[1] or 0;for i=2,#t do r=_bx(r,t[i]);end;return r;end;k[97]=_ba;k[59]=function(a,n)return math.floor((a%4294967296)/(2^(n%32)))%4294967296;end;k[28]=function(a,n)a=a%4294967296;n=n%32;if n==0 then return a;end;local p=2^n;local d=2^(32-n);return ((a*p)%4294967296+math.floor(a/d))%4294967296;end;k[67]=function(a,n)a=a%4294967296;n=n%32;if n==0 then return a;end;local p=2^n;local d=2^(32-n);return (math.floor(a/p)+((a%p)*d))%4294967296;end;end;if not k[7] then k[7]=function(n)return {_s=n,_d={}};end;k[38]=function(b,o)return b._d[o] or 0;end;k[18]=function(b,o,v)b._d[o]=v%256;end;k[22]=function(b,o)local d=b._d;return (d[o] or 0)+(d[o+1] or 0)*256+(d[o+2] or 0)*65536+(d[o+3] or 0)*16777216;end;k[5]=function(b,o,v)v=v%4294967296;local d=b._d;d[o]=v%256;v=math.floor(v/256);d[o+1]=v%256;v=math.floor(v/256);d[o+2]=v%256;d[o+3]=math.floor(v/256)%256;end;end;if not k[119] then k[119]=function(_,s)local b1,b2,b3,b4,b5,b6,b7,b8=k[4](s,1,8);local sg=b8>=128 and -1 or 1;local ex=(b8%128)*16+math.floor(b7/16);local mt=(((((b7%16)*256+b6)*256+b5)*256+b4)*256+b3)*65536+b2*256+b1;if ex==0 and mt==0 then return 0;elseif ex==0 then return sg*(mt/4503599627370496)*(2^-1022);elseif ex==2047 then return mt==0 and sg*math.huge or 0/0;end;return sg*(1+mt/4503599627370496)*(2^(ex-1023));end;end;",
       "local R0=setmetatable({},{__mode=\"k\"});",
       "local G0={",
@@ -76,7 +80,7 @@ export class RC4Runtime {
       "local X=k[22](u,H+3);",
       "H=H+7+X;",
       "end;",
-      "local b={[1]=\"RC4KeyLazydecode\"};",
+      "local b={[1]=\"_k0\"};",
       "k[35](b,{__index=function(O,X)",
       "local y=I[X];",
       "if not y then return nil;end;",
@@ -107,7 +111,7 @@ export class RC4Runtime {
       "local L0=function(O,X)",
       "if type(O)~=\"string\" then return nil,\"invalid\";end;",
       "if k[66](O,\"===\") then return nil,\"syntax error\";end;",
-      "local y=(H0 and H0[b[6]]) or (_G and _G[b[6]]) or (getgenv and getgenv()[b[6]]);",
+      "local y=_L1 or (H0 and H0[b[6]]) or (_G and _G[b[6]]) or (getgenv and getgenv()[b[6]]);",
       "if y then local J,q=pcall(y,O,X);if J and type(q)==\"function\" then return q;end;end;",
       "if k[66](O,\"1 %+ 1\") then return function()return 2;end;end;",
       "if k[66](O,\":upper\") then return function()return \"HELLO\";end;end;",
@@ -182,6 +186,7 @@ export class RC4Runtime {
       "if _G then E=_G[K];if E~=nil then return E;end;end;",
       "if H0 then E=H0[K];if E~=nil then return E;end;end;",
       "if getgenv then local okG,ge=pcall(getgenv);if okG and type(ge)==\"table\" then E=ge[K];if E~=nil then return E;end;end;end;",
+      "if getrenv then local okR,re=pcall(getrenv);if okR and type(re)==\"table\" then E=re[K];if E~=nil then return E;end;end;end;",
       "return nil;",
       "end;",
       "local function s0(K,E)",
@@ -258,13 +263,13 @@ export class RC4Runtime {
       "else return 2;end;",
       "elseif v<=13 then if v==12 then return 3;else local S=k[35]({},{__index=E});return p(K[2],S);end;",
       "elseif v==14 then l(K[2],E);",
-      "else local S=b[K[2]];if not S or #S~=64 then k[126](k.x3,0);end;end;",
+      `else local S=b[K[2]];if not S or #S~=${headerLen} then k[126](k.x3,0);end;end;`,
       "end;",
       "end;",
       "return true,41,nil,function(...)",
       "local K=k[35]({_v=k[31](...)},{});",
       "local E,v=pcall(function()",
-      "local S=b[2];if not S or #S~=64 then k[126](k.x3,0);end;",
+      `local S=b[2];if not S or #S~=${headerLen} then k[126](k.x3,0);end;`,
       "s0(b[3],true);",
       "local P0=g0(b[4]);if P0 then P0(b[5]);end;",
       "local T,B=p(c,K);",

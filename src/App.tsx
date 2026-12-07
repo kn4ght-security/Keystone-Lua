@@ -101,6 +101,11 @@ function WorkspaceApp() {
   const [prefilledLuaCode, setPrefilledLuaCode] = useState<string | null>(null);
 
   const activeUidRef = useRef<string | null>(null);
+  const authFlowActiveRef = useRef(false);
+
+  const handleAuthBusyChange = useCallback((busy: boolean) => {
+    authFlowActiveRef.current = busy;
+  }, []);
 
   const loadWorkspaceData = useCallback(async (authToken: string) => {
     setLoadingData(true);
@@ -154,7 +159,7 @@ function WorkspaceApp() {
         setAuthChecking(false);
         return;
       }
-      if (activeUidRef.current === fbUser.uid) {
+      if (authFlowActiveRef.current || activeUidRef.current === fbUser.uid) {
         setAuthChecking(false);
         return;
       }
@@ -239,7 +244,12 @@ function WorkspaceApp() {
   }
 
   if (!token || !profile) {
-    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthScreen
+        onAuthenticated={handleAuthenticated}
+        onAuthBusyChange={handleAuthBusyChange}
+      />
+    );
   }
 
   return (
@@ -388,77 +398,113 @@ function WorkspaceApp() {
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract: 3 zones */}
-        <header className="h-16 px-4 sm:px-8 border-b border-[#252E42] bg-[#0F131C] flex items-center justify-between gap-8">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-16 px-4 sm:px-6 xl:px-8 border-b border-[#252E42] bg-[#0F131C] flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0 flex-1 xl:flex-initial">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-2 text-slate-300 hover:text-white"
+              className="lg:hidden p-2 -ml-2 text-slate-300 hover:text-white shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-sm text-slate-400 whitespace-nowrap shrink-0 truncate">
+            <span className="text-sm text-slate-400 truncate">
               Workspace / <span className="text-slate-100 font-medium">{viewTitleMap[activeView]}</span>
             </span>
           </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm text-slate-400">
+          <nav className="hidden xl:flex items-center gap-5 text-sm text-slate-400 min-w-0">
             <button
               type="button"
               onClick={() => switchView('obfuscator')}
-              className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className={`transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'obfuscator' ? 'text-sky-400 font-medium' : 'hover:text-slate-100'
+              }`}
             >
               Obfuscator
             </button>
             <button
               type="button"
               onClick={() => switchView('vault')}
-              className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className={`transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'vault' ? 'text-sky-400 font-medium' : 'hover:text-slate-100'
+              }`}
             >
               Vault
             </button>
             <button
               type="button"
               onClick={() => switchView('inspector')}
-              className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className={`transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'inspector' ? 'text-sky-400 font-medium' : 'hover:text-slate-100'
+              }`}
             >
               Inspector
             </button>
             <button
               type="button"
               onClick={() => switchView('keys')}
-              className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className={`transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'keys' ? 'text-sky-400 font-medium' : 'hover:text-slate-100'
+              }`}
             >
               Keys
             </button>
             <button
               type="button"
               onClick={() => switchView('logs')}
-              className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className={`transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'logs' ? 'text-sky-400 font-medium' : 'hover:text-slate-100'
+              }`}
             >
               Logs
             </button>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => switchView('profile')}
               className="hidden sm:inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap shrink-0"
             >
-              <User className="w-3.5 h-3.5 text-sky-400" />
-              <span className="max-w-[120px] truncate">{profile.displayName}</span>
+              <User className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="max-w-[110px] truncate">{profile.displayName}</span>
             </button>
             <button
               type="button"
               onClick={() => switchView('create')}
-              className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap shrink-0"
+              className="px-3.5 sm:px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap shrink-0"
             >
               Create Loadstring
             </button>
           </div>
         </header>
+
+        {/* Responsive Tab Bar for mobile/tablet/narrow viewports */}
+        <nav
+          aria-label="Workspace Tabs"
+          className="lg:hidden border-b border-[#252E42] bg-[#0F131C] px-4 py-2 flex items-center gap-2 overflow-x-auto"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => switchView(item.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-[#171D2B] text-sky-400 border border-sky-400/40'
+                    : 'text-slate-400 hover:text-slate-100 border border-transparent'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
 
         {/* Main Workspace Body */}
         <main className="flex-1 p-4 sm:p-8 max-w-[1320px] w-full mx-auto space-y-6">
