@@ -73,6 +73,201 @@
         }
       },
       "required": ["uid", "email", "emailVerified", "hasProfilePassword", "updatedAt"]
+    },
+    "UserScript": {
+      "title": "UserScript",
+      "description": "Hosted Lua script metadata and optional inline source owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9]{12,32}$",
+          "description": "Hosted script endpoint identifier."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the script."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional script description."
+        },
+        "requireAuth": {
+          "type": "boolean",
+          "description": "Whether script_key authentication is enforced."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Original Lua source payload size in bytes."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["pasted", "uploaded"],
+          "description": "How the script was provided."
+        },
+        "originalFilename": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Original uploaded filename or empty string."
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of the script source."
+        },
+        "hasInlineSource": {
+          "type": "boolean",
+          "description": "True when sourceCode is persisted inline in Firestore (<= 750 KB)."
+        },
+        "sourceCode": {
+          "type": "string",
+          "maxLength": 750000,
+          "description": "Inline Lua source payload for automatic server recovery."
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO creation timestamp."
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO last-updated timestamp."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "name",
+        "description",
+        "requireAuth",
+        "sizeBytes",
+        "sourceType",
+        "originalFilename",
+        "sha256",
+        "hasInlineSource",
+        "sourceCode",
+        "createdAtIso",
+        "updatedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAuthKey": {
+      "title": "UserAuthKey",
+      "description": "Lua authentication key record owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Key record identifier."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "License key token."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Key display label."
+        },
+        "scriptId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Target script ID or ALL."
+        },
+        "hwid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Bound HWID or empty string."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the key is active."
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Expiration ISO timestamp or empty string."
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO creation timestamp."
+        },
+        "lastUsedAtIso": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO last-used timestamp or empty string."
+        },
+        "uses": {
+          "type": "integer",
+          "description": "Execution usage count."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "key",
+        "label",
+        "scriptId",
+        "hwid",
+        "active",
+        "expiresAt",
+        "createdAtIso",
+        "lastUsedAtIso",
+        "uses",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -87,6 +282,18 @@
         "$ref": "#/entities/UserProfilePrivate"
       },
       "description": "Per-user isolated PII and email verification status document."
+    },
+    "/users/{userId}/scripts/{scriptId}": {
+      "schema": {
+        "$ref": "#/entities/UserScript"
+      },
+      "description": "Per-user persisted Lua loadstring records and inline payload."
+    },
+    "/users/{userId}/keys/{keyId}": {
+      "schema": {
+        "$ref": "#/entities/UserAuthKey"
+      },
+      "description": "Per-user persisted Lua auth key records."
     }
   }
 }

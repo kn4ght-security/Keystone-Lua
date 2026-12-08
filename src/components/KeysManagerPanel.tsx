@@ -1,6 +1,11 @@
 import { Check, Copy, KeyRound, RotateCcw, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { createKey, deleteKey, updateKey } from '../api';
+import {
+  deleteAuthKeyFromFirestore,
+  saveAuthKeyToFirestore,
+  updateAuthKeyInFirestore,
+} from '../firebase';
 import type { AuthKeyItem, ScriptItem } from '../types';
 
 interface KeysManagerPanelProps {
@@ -33,10 +38,13 @@ export function KeysManagerPanel({
     setCreating(true);
     try {
       const daysNum = expiresInDays === 'never' ? null : Number(expiresInDays);
-      await createKey(token, {
+      const created = await createKey(token, {
         label: label.trim(),
         scriptId,
         expiresInDays: daysNum,
+      });
+      await saveAuthKeyToFirestore(created).catch((fbErr) => {
+        console.warn('Firestore key backup skipped:', fbErr);
       });
       setLabel('');
       onKeysChanged();
@@ -216,7 +224,8 @@ export function KeysManagerPanel({
                             <button
                               type="button"
                               onClick={async () => {
-                                await updateKey(token, k.id, { resetHwid: true });
+                                const updated = await updateKey(token, k.id, { resetHwid: true });
+                                await updateAuthKeyInFirestore(updated).catch(() => {});
                                 onKeysChanged();
                               }}
                               title="Reset HWID lock"
@@ -228,7 +237,8 @@ export function KeysManagerPanel({
                           <button
                             type="button"
                             onClick={async () => {
-                              await updateKey(token, k.id, { active: !k.active });
+                              const updated = await updateKey(token, k.id, { active: !k.active });
+                              await updateAuthKeyInFirestore(updated).catch(() => {});
                               onKeysChanged();
                             }}
                             className="px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded hover:border-slate-500"
@@ -239,6 +249,7 @@ export function KeysManagerPanel({
                             type="button"
                             onClick={async () => {
                               await deleteKey(token, k.id);
+                              await deleteAuthKeyFromFirestore(k.id).catch(() => {});
                               onKeysChanged();
                             }}
                             aria-label="Delete key"

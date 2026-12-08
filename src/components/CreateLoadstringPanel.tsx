@@ -6,10 +6,12 @@ import type { AuthKeyItem, ScriptItem } from '../types';
 interface CreateLoadstringPanelProps {
   token: string;
   keys: AuthKeyItem[];
+  generated: ScriptItem | null;
+  onGeneratedChange: (script: ScriptItem | null) => void;
   initialCode?: string | null;
   onConsumeInitialCode?: () => void;
-  onCreated: (script: ScriptItem) => void;
-  onInspectScript: (scriptId: string) => void;
+  onCreated: (script: ScriptItem, sourceText: string | null) => void;
+  onInspectScript?: (scriptId: string) => void;
 }
 
 const SAMPLE_LUA_SCRIPT = `-- Keystone Demo Module
@@ -27,6 +29,8 @@ initProtectedModule()`;
 export function CreateLoadstringPanel({
   token,
   keys,
+  generated,
+  onGeneratedChange,
   initialCode,
   onConsumeInitialCode,
   onCreated,
@@ -40,7 +44,6 @@ export function CreateLoadstringPanel({
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [generated, setGenerated] = useState<ScriptItem | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -48,13 +51,13 @@ export function CreateLoadstringPanel({
     if (initialCode) {
       setSelectedFile(null);
       setCode(initialCode);
-      setGenerated(null);
+      onGeneratedChange(null);
       if (!name.trim()) {
         setName('AZT Obfuscated Script');
       }
       onConsumeInitialCode?.();
     }
-  }, [initialCode, name, onConsumeInitialCode]);
+  }, [initialCode, name, onConsumeInitialCode, onGeneratedChange]);
 
   const activeMatchingKey = generated
     ? keys.find(
@@ -120,6 +123,15 @@ export function CreateLoadstringPanel({
 
     setSubmitting(true);
     try {
+      let sourceText: string | null = null;
+      if (selectedFile) {
+        if (selectedFile.size <= 700_000) {
+          sourceText = await selectedFile.text();
+        }
+      } else {
+        sourceText = code;
+      }
+
       const created = await createLoadstringScript(token, {
         name: trimmedName,
         description: description.trim(),
@@ -127,8 +139,8 @@ export function CreateLoadstringPanel({
         file: selectedFile,
         code,
       });
-      setGenerated(created);
-      onCreated(created);
+      onGeneratedChange(created);
+      onCreated(created, sourceText);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate loadstring.');
     } finally {
@@ -150,7 +162,7 @@ export function CreateLoadstringPanel({
     setCode('');
     setSelectedFile(null);
     setError(null);
-    setGenerated(null);
+    onGeneratedChange(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -380,7 +392,7 @@ export function CreateLoadstringPanel({
           <div>
             <h3 className="text-lg font-semibold text-slate-100">Generated Loadstring</h3>
             <p className="text-xs text-slate-400 mt-1">
-              Random alphanumeric script ID with 3-layer loader protection.
+              Copy and deploy inside any Roblox executor, or manage anytime in Script Vault.
             </p>
           </div>
           {generated && (
@@ -496,13 +508,23 @@ export function CreateLoadstringPanel({
             </div>
 
             <div className="flex flex-wrap gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => onInspectScript(generated.id)}
-                className="flex-1 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap"
-              >
-                Inspect Protection Layers
-              </button>
+              {onInspectScript ? (
+                <button
+                  type="button"
+                  onClick={() => onInspectScript(generated.id)}
+                  className="flex-1 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap"
+                >
+                  Inspect Protection Layers
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleResetForm}
+                  className="flex-1 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap"
+                >
+                  Create Another Script
+                </button>
+              )}
               <a
                 href={`/loader/V1/public/${generated.id}.lua`}
                 target="_blank"

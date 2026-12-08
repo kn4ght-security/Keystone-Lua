@@ -3,10 +3,10 @@ import {
   Check,
   Code2,
   Copy,
-  ExternalLink,
   FilePlus2,
   KeyRound,
   Layers,
+  Lock,
   LogOut,
   Menu,
   ScrollText,
@@ -14,10 +14,11 @@ import {
   Shield,
   ShieldAlert,
   Trash2,
+  Unlock,
   User,
   X,
 } from 'lucide-react';
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   deleteScript,
   exchangeFirebaseIdToken,
@@ -25,6 +26,7 @@ import {
   fetchKeys,
   fetchScripts,
   formatBytes,
+  restoreWorkspaceRecords,
   toggleScriptAuth,
   type AuthSessionResponse,
 } from './api';
@@ -34,7 +36,17 @@ import { KeysManagerPanel } from './components/KeysManagerPanel';
 import { ObfuscatorPanel } from './components/ObfuscatorPanel';
 import { ProfilePanel } from './components/ProfilePanel';
 import { ProtectionInspector } from './components/ProtectionInspector';
-import { auth, signOutFirebase, syncFirebaseProfileToFirestore } from './firebase';
+import {
+  auth,
+  deleteScriptFromFirestore,
+  loadUserAuthKeysFromFirestore,
+  loadUserScriptsFromFirestore,
+  saveAuthKeyToFirestore,
+  saveScriptToFirestore,
+  signOutFirebase,
+  syncFirebaseProfileToFirestore,
+  updateScriptAuthInFirestore,
+} from './firebase';
 import type { AccessLogItem, ActiveView, AuthKeyItem, ScriptItem, UserProfile } from './types';
 
 interface ErrorBoundaryState {
@@ -94,11 +106,13 @@ function WorkspaceApp() {
   const [keys, setKeys] = useState<AuthKeyItem[]>([]);
   const [logs, setLogs] = useState<AccessLogItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
 
   const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null);
+  const [lastGeneratedScript, setLastGeneratedScript] = useState<ScriptItem | null>(null);
+  const [prefilledLuaCode, setPrefilledLuaCode] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedScriptId, setCopiedScriptId] = useState<string | null>(null);
-  const [prefilledLuaCode, setPrefilledLuaCode] = useState<string | null>(null);
 
   const activeUidRef = useRef<string | null>(null);
   const authFlowActiveRef = useRef(false);
@@ -107,19 +121,130 @@ function WorkspaceApp() {
     authFlowActiveRef.current = busy;
   }, []);
 
+  const updateLastGeneratedScript = useCallback(
+    (script: ScriptItem | null) => {
+      setLastGeneratedScript(script);
+      const uid = activeUidRef.current;
+      if (!uid || typeof window === 'undefined') return;
+      try {
+        const storageKey = `ks_last_generated_${uid}`;
+        if (script) {
+          window.localStorage.setItem(storageKey, JSON.stringify(script));
+        } else {
+          window.localStorage.removeItem(storageKey);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    []
+  );
+
   const loadWorkspaceData = useCallback(async (authToken: string) => {
     setLoadingData(true);
     setSessionError(null);
+    let activeToken = authToken;
     try {
-      const [sList, kList, lList] = await Promise.all([
-        fetchScripts(authToken),
-        fetchKeys(authToken),
-        fetchAccessLogs(authToken),
-      ]);
+      const fetchAll = async (tok: string) =>
+        Promise.all([fetchScripts(tok), fetchKeys(tok), fetchAccessLogs(tok)]);
+
+      let sList: ScriptItem[];
+      let kList: AuthKeyItem[];
+      let lList: AccessLogItem[];
+      try {
+        [sList, kList, lList] = await fetchAll(activeToken);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : '';
+        if (
+          auth.currentUser &&
+          (msg.includes('Authentication required') || msg.includes('401'))
+        ) {
+          const freshIdToken = await auth.currentUser.getIdToken(true);
+          const refreshed = await exchangeFirebaseIdToken(freshIdToken);
+          activeToken = refreshed.token;
+          setToken(refreshed.token);
+          setProfile(refreshed.profile);
+          [sList, kList, lList] = await fetchAll(activeToken);
+        } else {
+          throw firstErr;
+        }
+      }
+
+      if (auth.currentUser) {
+        try {
+          const [fbScripts, fbKeys] = await Promise.all([
+            loadUserScriptsFromFirestore(),
+            loadUserAuthKeysFromFirestore(),
+          ]);
+
+          const serverScriptIds = new Set(sList.map((s) => s.id));
+          const serverKeyIds = new Set(kList.map((k) => k.id));
+
+          const scriptsToRestore = fbScripts
+            .filter(
+              (fsItem) =>
+                !serverScriptIds.has(fsItem.id) &&
+                fsItem.hasInlineSource &&
+                fsItem.sourceCode.length > 0
+            )
+            .map((fsItem) => ({
+              id: fsItem.id,
+              name: fsItem.name,
+              description: fsItem.description,
+              requireAuth: fsItem.requireAuth,
+              sizeBytes: fsItem.sizeBytes,
+              sourceType: fsItem.sourceType,
+              originalFilename: fsItem.originalFilename || null,
+              sha256: fsItem.sha256,
+              createdAt: fsItem.createdAtIso,
+              updatedAt: fsItem.updatedAtIso,
+              sourceCode: fsItem.sourceCode,
+            }));
+
+          const keysToRestore = fbKeys
+            .filter((fkItem) => !serverKeyIds.has(fkItem.id))
+            .map((fkItem) => ({
+              id: fkItem.id,
+              key: fkItem.key,
+              label: fkItem.label,
+              scriptId: fkItem.scriptId,
+              hwid: fkItem.hwid || null,
+              active: fkItem.active,
+              expiresAt: fkItem.expiresAt || null,
+              createdAt: fkItem.createdAtIso,
+              lastUsedAt: fkItem.lastUsedAtIso || null,
+              uses: fkItem.uses,
+            }));
+
+          if (scriptsToRestore.length > 0 || keysToRestore.length > 0) {
+            const restored = await restoreWorkspaceRecords(activeToken, {
+              scripts: scriptsToRestore,
+              keys: keysToRestore,
+            });
+            sList = restored.scripts;
+            kList = restored.keys;
+          }
+
+          const fbKeyIds = new Set(fbKeys.map((k) => k.id));
+          for (const srvKey of kList) {
+            if (!fbKeyIds.has(srvKey.id)) {
+              await saveAuthKeyToFirestore(srvKey).catch(() => {});
+            }
+          }
+        } catch (syncErr) {
+          console.warn('Firestore workspace sync skipped:', syncErr);
+        }
+      }
+
       setScripts(sList);
       setKeys(kList);
       setLogs(lList);
       setSelectedScriptId((prev) => prev || sList[0]?.id || null);
+      setLastGeneratedScript((prev) => {
+        if (!prev) return null;
+        return sList.find((s) => s.id === prev.id) || null;
+      });
+      setWorkspaceReady(true);
     } catch (err) {
       setSessionError(err instanceof Error ? err.message : 'Failed to load workspace data');
     } finally {
@@ -130,6 +255,16 @@ function WorkspaceApp() {
   const handleAuthenticated = useCallback(
     (session: AuthSessionResponse, notice?: string | null) => {
       activeUidRef.current = session.profile.uid;
+      if (typeof window !== 'undefined') {
+        try {
+          const cached = window.localStorage.getItem(`ks_last_generated_${session.profile.uid}`);
+          if (cached) {
+            setLastGeneratedScript(JSON.parse(cached) as ScriptItem);
+          }
+        } catch {
+          // Ignore invalid cache
+        }
+      }
       setToken(session.token);
       setProfile(session.profile);
       setAuthNotice(notice ?? null);
@@ -150,6 +285,8 @@ function WorkspaceApp() {
     setKeys([]);
     setLogs([]);
     setSelectedScriptId(null);
+    setLastGeneratedScript(null);
+    setWorkspaceReady(false);
     setActiveView('create');
   }, []);
 
@@ -175,34 +312,6 @@ function WorkspaceApp() {
     return () => unsubscribe();
   }, [handleAuthenticated]);
 
-  const filteredScripts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return scripts;
-    return scripts.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        s.id.toLowerCase().includes(q) ||
-        s.description.toLowerCase().includes(q)
-    );
-  }, [scripts, searchQuery]);
-
-  const totalProtectedExecutions = useMemo(
-    () => scripts.reduce((sum, s) => sum + s.execCount, 0),
-    [scripts]
-  );
-  const totalBlockedTraps = useMemo(
-    () => scripts.reduce((sum, s) => sum + s.blockedCount, 0),
-    [scripts]
-  );
-
-  function handleCopyLoadstring(script: ScriptItem) {
-    if (!navigator.clipboard) return;
-    navigator.clipboard.writeText(script.loadstring).then(() => {
-      setCopiedScriptId(script.id);
-      setTimeout(() => setCopiedScriptId(null), 1500);
-    });
-  }
-
   function switchView(view: ActiveView) {
     setActiveView(view);
     setMobileMenuOpen(false);
@@ -210,6 +319,34 @@ function WorkspaceApp() {
       loadWorkspaceData(token);
     }
   }
+
+  function handleCopyLoadstring(script: ScriptItem) {
+    if (!navigator.clipboard) return;
+    const matchingKey = keys.find(
+      (k) => k.active && (k.scriptId === 'ALL' || k.scriptId === script.id)
+    )?.key;
+    const snippet =
+      script.requireAuth && matchingKey
+        ? `script_key = "${matchingKey}"\nloadstring(game:HttpGet("${script.endpointUrl}"))()`
+        : script.loadstring;
+    navigator.clipboard.writeText(snippet).then(() => {
+      setCopiedScriptId(script.id);
+      setTimeout(() => setCopiedScriptId(null), 1500);
+    });
+  }
+
+  const filteredScripts = scripts.filter((s) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      s.id.toLowerCase().includes(q) ||
+      s.description.toLowerCase().includes(q)
+    );
+  });
+
+  const totalProtectedExecutions = scripts.reduce((acc, s) => acc + s.execCount, 0);
+  const totalBlockedTraps = scripts.reduce((acc, s) => acc + s.blockedCount, 0);
 
   const viewTitleMap: Record<ActiveView, string> = {
     create: 'Create Loadstring',
@@ -298,7 +435,7 @@ function WorkspaceApp() {
             </div>
             <div className="flex items-center justify-between">
               <span>403 Traps Triggered</span>
-              <span className="font-mono tabular-nums text-slate-200">{totalBlockedTraps}</span>
+              <span className="font-mono tabular-nums text-amber-400">{totalBlockedTraps}</span>
             </div>
           </div>
 
@@ -517,7 +654,7 @@ function WorkspaceApp() {
             </div>
           )}
 
-          {!token || loadingData ? (
+          {!token || (loadingData && !workspaceReady) ? (
             <div className="bg-[#121722] border border-[#252E42] rounded-xl p-8 space-y-4">
               <div className="h-6 w-48 bg-[#171D2B] rounded animate-pulse" />
               <div className="h-4 w-80 bg-[#171D2B] rounded animate-pulse" />
@@ -529,11 +666,17 @@ function WorkspaceApp() {
                 <CreateLoadstringPanel
                   token={token}
                   keys={keys}
+                  generated={lastGeneratedScript}
+                  onGeneratedChange={updateLastGeneratedScript}
                   initialCode={prefilledLuaCode}
                   onConsumeInitialCode={() => setPrefilledLuaCode(null)}
-                  onCreated={(created) => {
-                    setScripts((prev) => [created, ...prev]);
+                  onCreated={(created, sourceText) => {
+                    setScripts((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
                     setSelectedScriptId(created.id);
+                    updateLastGeneratedScript(created);
+                    saveScriptToFirestore(created, sourceText).catch((err) => {
+                      console.warn('Firestore script backup skipped:', err);
+                    });
                   }}
                   onInspectScript={(scriptId) => {
                     setSelectedScriptId(scriptId);
@@ -554,39 +697,37 @@ function WorkspaceApp() {
 
               {activeView === 'vault' && (
                 <div className="space-y-6">
-                  {/* Compact Metric Strip */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 border border-[#252E42] bg-[#121722] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[#252E42]">
-                    <div className="p-5">
-                      <p className="text-xs text-slate-400">Protected Scripts</p>
-                      <p className="mt-1 text-2xl font-display font-bold tabular-nums text-slate-100">
+                  {/* Single Top Summary Strip */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="bg-[#121722] border border-[#252E42] rounded-xl p-5">
+                      <span className="text-xs text-slate-400">Hosted Endpoints</span>
+                      <p className="text-2xl font-bold font-mono tabular-nums text-slate-100 mt-1">
                         {scripts.length}
                       </p>
                     </div>
-                    <div className="p-5">
-                      <p className="text-xs text-slate-400">Authenticated Layer 3 Loads</p>
-                      <p className="mt-1 text-2xl font-display font-bold tabular-nums text-slate-100">
+                    <div className="bg-[#121722] border border-[#252E42] rounded-xl p-5">
+                      <span className="text-xs text-slate-400">Authenticated Runs</span>
+                      <p className="text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-1">
                         {totalProtectedExecutions}
                       </p>
                     </div>
-                    <div className="p-5">
-                      <p className="text-xs text-slate-400">403 Browser &amp; Loop Blocks</p>
-                      <p className="mt-1 text-2xl font-display font-bold tabular-nums text-slate-100">
+                    <div className="bg-[#121722] border border-[#252E42] rounded-xl p-5">
+                      <span className="text-xs text-slate-400">403 Browser Traps</span>
+                      <p className="text-2xl font-bold font-mono tabular-nums text-amber-400 mt-1">
                         {totalBlockedTraps}
                       </p>
                     </div>
                   </div>
 
-                  {/* Script Table */}
+                  {/* Script List Card */}
                   <div className="bg-[#121722] border border-[#252E42] rounded-xl overflow-hidden">
                     <div className="p-5 border-b border-[#252E42] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
-                        <h2 className="text-lg font-semibold text-slate-100">Hosted Loadstrings</h2>
+                        <h2 className="text-lg font-semibold text-slate-100">Script Vault</h2>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          Endpoints served under{' '}
-                          <span className="font-mono text-slate-200">/loader/V1/public/:scriptid.lua</span>
+                          Manage hosted Lua endpoints, copy executor loadstrings, or inspect protection layers.
                         </p>
                       </div>
-
                       <div className="relative w-full sm:w-72">
                         <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
@@ -604,11 +745,8 @@ function WorkspaceApp() {
                         <Code2 className="w-8 h-8 text-slate-500 mx-auto" />
                         <p className="text-sm font-medium text-slate-200">
                           {scripts.length === 0
-                            ? 'No loadstrings created yet'
-                            : 'No matching scripts found'}
-                        </p>
-                        <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                          Create your first protected Lua loadstring with up to 40 MB upload support.
+                            ? 'No hosted scripts yet'
+                            : 'No scripts match your search'}
                         </p>
                         {scripts.length === 0 && (
                           <button
@@ -616,7 +754,7 @@ function WorkspaceApp() {
                             onClick={() => switchView('create')}
                             className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300"
                           >
-                            Create Loadstring
+                            Create Your First Loadstring
                           </button>
                         )}
                       </div>
@@ -625,30 +763,35 @@ function WorkspaceApp() {
                         <table className="w-full text-left border-collapse">
                           <thead>
                             <tr className="border-b border-[#252E42] text-xs text-slate-400">
-                              <th className="py-3 px-5 font-medium">Script</th>
+                              <th className="py-3 px-6 font-medium">Script</th>
                               <th className="py-3 px-4 font-medium">Script ID</th>
-                              <th className="py-3 px-4 font-medium text-right">Size</th>
-                              <th className="py-3 px-4 font-medium">Auth</th>
-                              <th className="py-3 px-4 font-medium text-right">Loads / 403s</th>
-                              <th className="py-3 px-5 font-medium text-right">Actions</th>
+                              <th className="py-3 px-4 font-medium">Size</th>
+                              <th className="py-3 px-4 font-medium">Auth Mode</th>
+                              <th className="py-3 px-4 font-medium text-right">Runs</th>
+                              <th className="py-3 px-6 font-medium text-right">Actions</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#252E42] text-sm">
                             {filteredScripts.map((script) => (
-                              <tr key={script.id} className="hover:bg-[#171D2B]/60 transition-colors">
-                                <td className="py-3.5 px-5 max-w-xs">
-                                  <p className="font-medium text-slate-100 truncate">{script.name}</p>
-                                  <p className="text-xs text-slate-400 truncate mt-0.5">
-                                    {script.description || 'No description'}
-                                  </p>
+                              <tr
+                                key={script.id}
+                                className="hover:bg-[#171D2B]/60 transition-colors"
+                              >
+                                <td className="py-3.5 px-6">
+                                  <p className="font-medium text-slate-100">{script.name}</p>
+                                  {script.description && (
+                                    <p className="text-xs text-slate-400 line-clamp-1 max-w-xs mt-0.5">
+                                      {script.description}
+                                    </p>
+                                  )}
                                 </td>
-                                <td className="py-3.5 px-4 font-mono text-xs text-sky-400 whitespace-nowrap">
+                                <td className="py-3.5 px-4 font-mono text-xs text-sky-400">
                                   {script.id}
                                 </td>
-                                <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-300 text-right whitespace-nowrap">
+                                <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-300">
                                   {formatBytes(script.sizeBytes)}
                                 </td>
-                                <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                                <td className="py-3.5 px-4">
                                   <button
                                     type="button"
                                     onClick={async () => {
@@ -660,21 +803,37 @@ function WorkspaceApp() {
                                       setScripts((prev) =>
                                         prev.map((item) => (item.id === updated.id ? updated : item))
                                       );
+                                      if (lastGeneratedScript?.id === updated.id) {
+                                        updateLastGeneratedScript(updated);
+                                      }
+                                      updateScriptAuthInFirestore(
+                                        updated.id,
+                                        updated.requireAuth,
+                                        updated.updatedAt
+                                      ).catch(() => {});
                                     }}
-                                    className="font-medium text-slate-200 hover:text-sky-400"
+                                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200 hover:text-sky-400 whitespace-nowrap"
                                   >
-                                    {script.requireAuth ? 'Key Required' : 'Public'}
+                                    {script.requireAuth ? (
+                                      <>
+                                        <Lock className="w-3.5 h-3.5 text-sky-400" /> Auth Key
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Unlock className="w-3.5 h-3.5 text-slate-400" /> Public
+                                      </>
+                                    )}
                                   </button>
                                 </td>
-                                <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-300 text-right whitespace-nowrap">
-                                  {script.execCount} / {script.blockedCount}
+                                <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-300 text-right">
+                                  {script.execCount}
                                 </td>
-                                <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                                <td className="py-3.5 px-6 text-right whitespace-nowrap">
                                   <div className="inline-flex items-center gap-2">
                                     <button
                                       type="button"
                                       onClick={() => handleCopyLoadstring(script)}
-                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-md hover:border-slate-500"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded hover:border-slate-500"
                                     >
                                       {copiedScriptId === script.id ? (
                                         <>
@@ -692,19 +851,10 @@ function WorkspaceApp() {
                                         setSelectedScriptId(script.id);
                                         switchView('inspector');
                                       }}
-                                      className="px-2.5 py-1.5 text-xs font-medium text-sky-400 bg-[#171D2B] border border-[#252E42] rounded-md hover:border-sky-400/50"
+                                      className="px-2.5 py-1.5 text-xs font-medium text-sky-400 bg-[#171D2B] border border-[#252E42] rounded hover:border-sky-400/50"
                                     >
                                       Inspect
                                     </button>
-                                    <a
-                                      href={`/loader/V1/public/${script.id}.lua`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title="Open 403 endpoint"
-                                      className="p-1.5 text-slate-400 hover:text-slate-100 rounded hover:bg-[#171D2B]"
-                                    >
-                                      <ExternalLink className="w-4 h-4" />
-                                    </a>
                                     <button
                                       type="button"
                                       onClick={async () => {
@@ -712,11 +862,18 @@ function WorkspaceApp() {
                                         setScripts((prev) =>
                                           prev.filter((item) => item.id !== script.id)
                                         );
+                                        if (selectedScriptId === script.id) {
+                                          setSelectedScriptId(null);
+                                        }
+                                        if (lastGeneratedScript?.id === script.id) {
+                                          updateLastGeneratedScript(null);
+                                        }
+                                        deleteScriptFromFirestore(script.id).catch(() => {});
                                       }}
-                                      aria-label="Delete script"
+                                      aria-label={`Delete ${script.name}`}
                                       className="p-1.5 text-slate-400 hover:text-red-400 rounded hover:bg-[#171D2B]"
                                     >
-                                      <Trash2 className="w-4 h-4" />
+                                      <Trash2 className="w-3.5 h-3.5" />
                                     </button>
                                   </div>
                                 </td>
@@ -756,17 +913,12 @@ function WorkspaceApp() {
                     <div>
                       <h2 className="text-lg font-semibold text-slate-100">Access Audit Log</h2>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Recorded requests across 403 browser traps, Layer 2 bootstraps, and Layer 3
-                        script deliveries.
+                        Real-time record of Layer 1 403 traps, Layer 2 bootstrap handshakes, and Layer 3 wrapper deliveries.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => loadWorkspaceData(token)}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500"
-                    >
-                      Refresh
-                    </button>
+                    <span className="text-xs font-mono tabular-nums text-slate-400">
+                      {logs.length} events
+                    </span>
                   </div>
 
                   {logs.length === 0 ? (
@@ -774,8 +926,7 @@ function WorkspaceApp() {
                       <ShieldAlert className="w-7 h-7 text-slate-500 mx-auto" />
                       <p className="text-sm font-medium text-slate-200">No access events yet</p>
                       <p className="text-xs text-slate-400">
-                        Open a script endpoint or run the Layer Inspector to record protection
-                        events.
+                        Open any generated public endpoint in a browser or execute it in Roblox to populate the log.
                       </p>
                     </div>
                   ) : (
@@ -783,7 +934,7 @@ function WorkspaceApp() {
                       <table className="w-full text-left border-collapse">
                         <thead>
                           <tr className="border-b border-[#252E42] text-xs text-slate-400">
-                            <th className="py-3 px-6 font-medium">Timestamp</th>
+                            <th className="py-3 px-6 font-medium">Time</th>
                             <th className="py-3 px-4 font-medium">Script ID</th>
                             <th className="py-3 px-4 font-medium">Layer</th>
                             <th className="py-3 px-4 font-medium">Client</th>
@@ -791,31 +942,21 @@ function WorkspaceApp() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#252E42] text-xs">
-                          {logs.map((entry) => (
-                            <tr key={entry.id} className="hover:bg-[#171D2B]/50">
+                          {logs.map((log) => (
+                            <tr key={log.id} className="hover:bg-[#171D2B]/60">
                               <td className="py-3 px-6 font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                                {new Date(entry.timestamp).toLocaleString()}
+                                {new Date(log.timestamp).toLocaleTimeString()}
                               </td>
                               <td className="py-3 px-4 font-mono text-sky-400 whitespace-nowrap">
-                                {entry.scriptId}
+                                {log.scriptId}
                               </td>
-                              <td className="py-3 px-4 font-mono whitespace-nowrap">
-                                <span
-                                  className={
-                                    entry.layer === 'layer3_wrapper'
-                                      ? 'text-emerald-400'
-                                      : entry.layer === 'layer2_bootstrap'
-                                        ? 'text-amber-400'
-                                        : 'text-red-400'
-                                  }
-                                >
-                                  {entry.layer}
-                                </span>
+                              <td className="py-3 px-4 font-mono text-slate-200 whitespace-nowrap">
+                                {log.layer}
                               </td>
-                              <td className="py-3 px-4 text-slate-300 max-w-[200px] truncate">
-                                {entry.clientType}
+                              <td className="py-3 px-4 text-slate-400 max-w-[200px] truncate">
+                                {log.clientType}
                               </td>
-                              <td className="py-3 px-6 text-slate-200">{entry.outcome}</td>
+                              <td className="py-3 px-6 text-slate-200">{log.outcome}</td>
                             </tr>
                           ))}
                         </tbody>

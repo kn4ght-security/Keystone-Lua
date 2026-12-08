@@ -90,17 +90,17 @@ export function ProtectionInspector({
   if (!activeScript) {
     return (
       <div className="bg-[#121722] border border-[#252E42] rounded-xl p-10 text-center space-y-3">
-        <h2 className="text-lg font-semibold text-slate-100">No Scripts to Inspect</h2>
+        <h2 className="text-lg font-semibold text-slate-100">No scripts in vault yet</h2>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Create a loadstring first to inspect its 403 unauthorized endpoint, obfuscated bootstrap,
-          and final loader wrapper.
+          Create a script first to inspect its live Layer 1 403 endpoint, Layer 2 obfuscated
+          bootstrap, and Layer 3 loader wrapper.
         </p>
         <button
           type="button"
           onClick={onGoCreate}
           className="px-4 py-2.5 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors"
         >
-          Create First Loadstring
+          Create Loadstring
         </button>
       </div>
     );

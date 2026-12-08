@@ -127,6 +127,52 @@ export async function fetchScripts(token: string): Promise<ScriptItem[]> {
   return data.scripts;
 }
 
+export async function restoreWorkspaceRecords(
+  token: string,
+  payload: {
+    scripts: Array<{
+      id: string;
+      name: string;
+      description: string;
+      requireAuth: boolean;
+      sizeBytes: number;
+      sourceType: 'pasted' | 'uploaded';
+      originalFilename: string | null;
+      sha256: string;
+      createdAt: string;
+      updatedAt: string;
+      sourceCode: string;
+    }>;
+    keys: Array<{
+      id: string;
+      key: string;
+      label: string;
+      scriptId: string;
+      hwid: string | null;
+      active: boolean;
+      expiresAt: string | null;
+      createdAt: string;
+      lastUsedAt: string | null;
+      uses: number;
+    }>;
+  }
+): Promise<{ scripts: ScriptItem[]; keys: AuthKeyItem[] }> {
+  const res = await fetch('/api/workspace/restore', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJsonSafe<{
+    scripts?: ScriptItem[];
+    keys?: AuthKeyItem[];
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.scripts || !data.keys) {
+    throw new Error(data.error || 'Failed to restore workspace records');
+  }
+  return { scripts: data.scripts, keys: data.keys };
+}
+
 function createRandomUploadId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);

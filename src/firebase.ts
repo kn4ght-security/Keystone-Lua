@@ -16,15 +16,22 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import type { AuthKeyItem, ScriptItem } from './types';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -271,5 +278,207 @@ export async function syncFirebasePasswordChange(
 export async function signOutFirebase(): Promise<void> {
   if (auth.currentUser) {
     await signOut(auth);
+  }
+}
+
+export interface PersistedUserScript {
+  id: string;
+  uid: string;
+  name: string;
+  description: string;
+  requireAuth: boolean;
+  sizeBytes: number;
+  sourceType: 'pasted' | 'uploaded';
+  originalFilename: string;
+  sha256: string;
+  hasInlineSource: boolean;
+  sourceCode: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+const MAX_INLINE_FIRESTORE_SOURCE_CHARS = 700_000;
+
+export async function saveScriptToFirestore(
+  script: ScriptItem,
+  sourceCode: string | null
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const docPath = `users/${uid}/scripts/${script.id}`;
+  const ref = doc(db, 'users', uid, 'scripts', script.id);
+
+  const normalizedSource = sourceCode ?? '';
+  const byteLength = new TextEncoder().encode(normalizedSource).length;
+  const canInline =
+    normalizedSource.length > 0 &&
+    normalizedSource.length <= MAX_INLINE_FIRESTORE_SOURCE_CHARS &&
+    byteLength <= MAX_INLINE_FIRESTORE_SOURCE_CHARS;
+
+  const payload = {
+    id: script.id,
+    uid,
+    name: script.name.slice(0, 100),
+    description: (script.description || '').slice(0, 1000),
+    requireAuth: Boolean(script.requireAuth),
+    sizeBytes: Math.max(1, Math.min(41_943_040, Math.floor(script.sizeBytes || 1))),
+    sourceType: script.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
+    originalFilename: (script.originalFilename || '').slice(0, 120),
+    sha256: script.sha256,
+    hasInlineSource: canInline,
+    sourceCode: canInline ? normalizedSource : '',
+    createdAtIso: (script.createdAt || new Date().toISOString()).slice(0, 40),
+    updatedAtIso: (script.updatedAt || new Date().toISOString()).slice(0, 40),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(ref, payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, docPath);
+  }
+}
+
+export async function updateScriptAuthInFirestore(
+  scriptId: string,
+  requireAuth: boolean,
+  updatedAtIso: string
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const docPath = `users/${uid}/scripts/${scriptId}`;
+  const ref = doc(db, 'users', uid, 'scripts', scriptId);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      requireAuth: Boolean(requireAuth),
+      updatedAtIso: updatedAtIso.slice(0, 40),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteScriptFromFirestore(scriptId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const docPath = `users/${uid}/scripts/${scriptId}`;
+  const ref = doc(db, 'users', uid, 'scripts', scriptId);
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
+}
+
+export async function loadUserScriptsFromFirestore(): Promise<PersistedUserScript[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const colPath = `users/${uid}/scripts`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'scripts'),
+      where('uid', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PersistedUserScript);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, colPath);
+  }
+}
+
+export interface PersistedUserAuthKey {
+  id: string;
+  uid: string;
+  key: string;
+  label: string;
+  scriptId: string;
+  hwid: string;
+  active: boolean;
+  expiresAt: string;
+  createdAtIso: string;
+  lastUsedAtIso: string;
+  uses: number;
+}
+
+export async function saveAuthKeyToFirestore(keyItem: AuthKeyItem): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const docPath = `users/${uid}/keys/${keyItem.id}`;
+  const ref = doc(db, 'users', uid, 'keys', keyItem.id);
+  try {
+    await setDoc(ref, {
+      id: keyItem.id.slice(0, 64),
+      uid,
+      key: keyItem.key.slice(0, 64),
+      label: keyItem.label.slice(0, 80),
+      scriptId: (keyItem.scriptId || 'ALL').slice(0, 32),
+      hwid: (keyItem.hwid || '').slice(0, 128),
+      active: Boolean(keyItem.active),
+      expiresAt: (keyItem.expiresAt || '').slice(0, 40),
+      createdAtIso: (keyItem.createdAt || new Date().toISOString()).slice(0, 40),
+      lastUsedAtIso: (keyItem.lastUsedAt || '').slice(0, 40),
+      uses: Math.max(0, Math.floor(keyItem.uses || 0)),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, docPath);
+  }
+}
+
+export async function updateAuthKeyInFirestore(keyItem: AuthKeyItem): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const docPath = `users/${uid}/keys/${keyItem.id}`;
+  const ref = doc(db, 'users', uid, 'keys', keyItem.id);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await saveAuthKeyToFirestore(keyItem);
+      return;
+    }
+    await updateDoc(ref, {
+      active: Boolean(keyItem.active),
+      hwid: (keyItem.hwid || '').slice(0, 128),
+      lastUsedAtIso: (keyItem.lastUsedAt || '').slice(0, 40),
+      uses: Math.max(0, Math.floor(keyItem.uses || 0)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteAuthKeyFromFirestore(keyId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const docPath = `users/${uid}/keys/${keyId}`;
+  const ref = doc(db, 'users', uid, 'keys', keyId);
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
+}
+
+export async function loadUserAuthKeysFromFirestore(): Promise<PersistedUserAuthKey[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const colPath = `users/${uid}/keys`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'keys'),
+      where('uid', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PersistedUserAuthKey);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, colPath);
   }
 }

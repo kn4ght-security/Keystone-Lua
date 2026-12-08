@@ -211,6 +211,59 @@ export function deleteScriptRecord(scriptId: string): boolean {
   return true;
 }
 
+export function restoreScriptRecord(input: {
+  id: string;
+  name: string;
+  description: string;
+  requireAuth: boolean;
+  sizeBytes: number;
+  sourceType: 'pasted' | 'uploaded';
+  originalFilename: string | null;
+  sha256: string;
+  createdAt: string;
+  updatedAt: string;
+  sourceCode: string;
+}): ScriptRecord | null {
+  if (!SCRIPT_ID_REGEX.test(input.id) || !input.sourceCode) {
+    return null;
+  }
+  const codeBuffer = Buffer.from(input.sourceCode, 'utf8');
+  if (codeBuffer.byteLength === 0 || codeBuffer.byteLength > MAX_UPLOAD_BYTES) {
+    return null;
+  }
+
+  ensureDirs();
+  const filePath = resolveScriptFilePath(input.id);
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, codeBuffer);
+  }
+
+  const existing = listScripts();
+  const found = existing.find((s) => s.id === input.id);
+  if (found) {
+    return found;
+  }
+
+  const record: ScriptRecord = {
+    id: input.id,
+    name: input.name.slice(0, 100),
+    description: input.description.slice(0, 1000),
+    requireAuth: Boolean(input.requireAuth),
+    sizeBytes: codeBuffer.byteLength,
+    sourceType: input.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
+    originalFilename: input.originalFilename ? input.originalFilename.slice(0, 120) : null,
+    sha256:
+      input.sha256 || crypto.createHash('sha256').update(codeBuffer).digest('hex'),
+    createdAt: input.createdAt || new Date().toISOString(),
+    updatedAt: input.updatedAt || new Date().toISOString(),
+    execCount: 0,
+    blockedCount: 0,
+  };
+
+  writeJsonFile(SCRIPTS_META_PATH, [record, ...existing]);
+  return record;
+}
+
 export function listKeys(): AuthKeyRecord[] {
   return readJsonFile<AuthKeyRecord[]>(KEYS_PATH, []);
 }
@@ -268,6 +321,42 @@ export function deleteKeyRecord(keyId: string): boolean {
   if (next.length === keys.length) return false;
   writeJsonFile(KEYS_PATH, next);
   return true;
+}
+
+export function restoreAuthKeyRecord(input: {
+  id: string;
+  key: string;
+  label: string;
+  scriptId: string | 'ALL';
+  hwid: string | null;
+  active: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  uses: number;
+}): AuthKeyRecord | null {
+  if (!input.id || !input.key || !input.label) {
+    return null;
+  }
+  const keys = listKeys();
+  const found = keys.find((k) => k.id === input.id || k.key === input.key);
+  if (found) {
+    return found;
+  }
+  const record: AuthKeyRecord = {
+    id: input.id.slice(0, 64),
+    key: input.key.slice(0, 64),
+    label: input.label.slice(0, 80),
+    scriptId: input.scriptId || 'ALL',
+    hwid: input.hwid ? input.hwid.slice(0, 128) : null,
+    active: Boolean(input.active),
+    expiresAt: input.expiresAt || null,
+    createdAt: input.createdAt || new Date().toISOString(),
+    lastUsedAt: input.lastUsedAt || null,
+    uses: typeof input.uses === 'number' && input.uses >= 0 ? Math.floor(input.uses) : 0,
+  };
+  writeJsonFile(KEYS_PATH, [record, ...keys]);
+  return record;
 }
 
 export function verifyLuaAuthKey(

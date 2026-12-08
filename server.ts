@@ -32,6 +32,8 @@ import {
   listKeys,
   listScripts,
   resetKeyHwid,
+  restoreAuthKeyRecord,
+  restoreScriptRecord,
   toggleKeyActive,
   updateScriptAuthMode,
   verifyLuaAuthKey,
@@ -249,16 +251,110 @@ async function startServer(): Promise<void> {
   // Authentication & User Profile routes (Google/Firebase, Email/Password)
   registerAuthRoutes(app, SERVER_HMAC_SECRET, requireWorkspaceAuth);
 
-  // List scripts
+  // List hosted scripts in Script Vault
   app.get('/api/scripts', requireWorkspaceAuth, (req, res) => {
     const origin = getRequestOrigin(req);
-    const scripts = listScripts().map((s) => ({
-      ...s,
-      endpointUrl: `${origin}/loader/V1/public/${s.id}.lua`,
-      protectedUrl: `${origin}/loader/V1/protected/${s.id}.lua`,
-      loadstring: buildLoadstringCode(origin, s.id, s.requireAuth),
+    const scripts = listScripts().map((record) => ({
+      ...record,
+      endpointUrl: `${origin}/loader/V1/public/${record.id}.lua`,
+      protectedUrl: `${origin}/loader/V1/protected/${record.id}.lua`,
+      loadstring: buildLoadstringCode(origin, record.id, record.requireAuth),
     }));
     res.json({ scripts, maxUploadBytes: MAX_UPLOAD_BYTES });
+  });
+
+  // Rehydrate missing scripts & keys from client Firestore backup after container restarts
+  app.post('/api/workspace/restore', requireWorkspaceAuth, (req, res) => {
+    const body = (req.body || {}) as {
+      scripts?: Array<{
+        id?: unknown;
+        name?: unknown;
+        description?: unknown;
+        requireAuth?: unknown;
+        sizeBytes?: unknown;
+        sourceType?: unknown;
+        originalFilename?: unknown;
+        sha256?: unknown;
+        createdAt?: unknown;
+        updatedAt?: unknown;
+        sourceCode?: unknown;
+      }>;
+      keys?: Array<{
+        id?: unknown;
+        key?: unknown;
+        label?: unknown;
+        scriptId?: unknown;
+        hwid?: unknown;
+        active?: unknown;
+        expiresAt?: unknown;
+        createdAt?: unknown;
+        lastUsedAt?: unknown;
+        uses?: unknown;
+      }>;
+    };
+
+    if (Array.isArray(body.scripts)) {
+      for (const item of body.scripts) {
+        if (
+          typeof item?.id === 'string' &&
+          typeof item?.name === 'string' &&
+          typeof item?.sourceCode === 'string' &&
+          item.sourceCode.length > 0
+        ) {
+          restoreScriptRecord({
+            id: item.id,
+            name: item.name,
+            description: typeof item.description === 'string' ? item.description : '',
+            requireAuth: Boolean(item.requireAuth),
+            sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : item.sourceCode.length,
+            sourceType: item.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
+            originalFilename:
+              typeof item.originalFilename === 'string' && item.originalFilename.trim()
+                ? item.originalFilename.trim()
+                : null,
+            sha256: typeof item.sha256 === 'string' ? item.sha256 : '',
+            createdAt:
+              typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+            updatedAt:
+              typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
+            sourceCode: item.sourceCode,
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(body.keys)) {
+      for (const k of body.keys) {
+        if (
+          typeof k?.id === 'string' &&
+          typeof k?.key === 'string' &&
+          typeof k?.label === 'string'
+        ) {
+          restoreAuthKeyRecord({
+            id: k.id,
+            key: k.key,
+            label: k.label,
+            scriptId: typeof k.scriptId === 'string' ? k.scriptId : 'ALL',
+            hwid: typeof k.hwid === 'string' && k.hwid.trim() ? k.hwid.trim() : null,
+            active: typeof k.active === 'boolean' ? k.active : true,
+            expiresAt: typeof k.expiresAt === 'string' && k.expiresAt.trim() ? k.expiresAt : null,
+            createdAt: typeof k.createdAt === 'string' ? k.createdAt : new Date().toISOString(),
+            lastUsedAt:
+              typeof k.lastUsedAt === 'string' && k.lastUsedAt.trim() ? k.lastUsedAt : null,
+            uses: typeof k.uses === 'number' ? k.uses : 0,
+          });
+        }
+      }
+    }
+
+    const origin = getRequestOrigin(req);
+    const scripts = listScripts().map((record) => ({
+      ...record,
+      endpointUrl: `${origin}/loader/V1/public/${record.id}.lua`,
+      protectedUrl: `${origin}/loader/V1/protected/${record.id}.lua`,
+      loadstring: buildLoadstringCode(origin, record.id, record.requireAuth),
+    }));
+    res.json({ scripts, keys: listKeys() });
   });
 
   // Create script via JSON (pasted code) or multipart upload (file up to 40 MB)
@@ -821,26 +917,35 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Access Audit Log listing
   app.get('/api/logs', requireWorkspaceAuth, (_req, res) => {
     res.json({ logs: listAccessLogs() });
   });
 
-  // Layer Inspector & Simulator for authenticated creator dashboard
+  // Protection Layers simulator for Inspector tab
   app.post('/api/inspector/:scriptId/simulate', requireWorkspaceAuth, (req, res) => {
     const { scriptId } = req.params;
+    if (!SCRIPT_ID_REGEX.test(scriptId)) {
+      res.status(400).json({ error: 'Invalid script ID' });
+      return;
+    }
+
     const script = getScriptById(scriptId);
     if (!script) {
       res.status(404).json({ error: 'Script not found' });
       return;
     }
 
-    const body = req.body as {
+    const body = (req.body || {}) as {
       layer?: unknown;
       scriptKey?: unknown;
       hwid?: unknown;
     };
+    const layer =
+      body.layer === 'layer1' || body.layer === 'layer2' || body.layer === 'layer3'
+        ? body.layer
+        : 'layer2';
     const origin = getRequestOrigin(req);
-    const layer = typeof body.layer === 'string' ? body.layer : 'layer1';
 
     if (layer === 'layer1') {
       const html = render403UnauthorizedHtml({
@@ -853,7 +958,7 @@ async function startServer(): Promise<void> {
       res.json({
         layer: 'layer1',
         httpStatus: 403,
-        contentType: 'text/html',
+        contentType: 'text/html; charset=utf-8',
         preview: html,
         loadstring: buildLoadstringCode(origin, script.id, script.requireAuth),
       });
@@ -862,7 +967,7 @@ async function startServer(): Promise<void> {
 
     if (layer === 'layer2') {
       const { nonce, expiresAtMs, signature } = createBootstrapNonce(script.id);
-      const lua = buildLayer2ObfuscatedBootstrap({
+      const preview = buildLayer2ObfuscatedBootstrap({
         origin,
         scriptId: script.id,
         scriptName: script.name,
@@ -874,61 +979,53 @@ async function startServer(): Promise<void> {
       res.json({
         layer: 'layer2',
         httpStatus: 200,
-        contentType: 'text/plain',
-        preview: lua,
+        contentType: 'text/plain; charset=utf-8',
+        preview,
       });
       return;
     }
 
-    if (layer === 'layer3') {
-      let keyLabel = 'Public Mode';
-      if (script.requireAuth) {
-        const check = verifyLuaAuthKey(
-          typeof body.scriptKey === 'string' ? body.scriptKey : undefined,
-          script.id,
-          typeof body.hwid === 'string' ? body.hwid : 'SIMULATOR-PREVIEW'
-        );
-        if (!check.valid) {
-          res.status(403).json({
-            layer: 'layer3',
-            httpStatus: 403,
-            error: check.reason,
-            preview: `-- [403_PROTECTED_LOADER]\n-- Authentication failed: ${check.reason}\nreturn error("[403] ${check.reason}", 0)`,
-          });
-          return;
-        }
-        keyLabel = check.keyRecord?.label || 'Verified Key';
-      }
-
-      const source = getScriptSource(script.id);
-      if (source === null) {
-        res.status(404).json({ error: 'Script file missing from vault' });
+    let keyLabel = 'Public Access';
+    if (script.requireAuth) {
+      const providedKey = typeof body.scriptKey === 'string' ? body.scriptKey : undefined;
+      const hwid = typeof body.hwid === 'string' ? body.hwid : undefined;
+      const authCheck = verifyLuaAuthKey(providedKey, script.id, hwid);
+      if (!authCheck.valid) {
+        res.json({
+          layer: 'layer3',
+          httpStatus: 403,
+          contentType: 'text/plain; charset=utf-8',
+          preview: `-- [403_PROTECTED_LOADER]\nreturn (function() return error("[Keystone Auth] ${authCheck.reason}", 0) end)()`,
+          error: authCheck.reason,
+        });
         return;
       }
+      keyLabel = authCheck.keyRecord?.label || 'Verified Key';
+    }
 
-      // Cap inline inspector preview snippet if script is huge (e.g. >500KB) while showing real obfuscated output
-      const previewSource =
-        source.length > 250_000
-          ? `${source.slice(0, 250_000)}\n-- [Inspector preview truncated at 250KB; live endpoint serves full ${script.sizeBytes} bytes]`
-          : source;
-
-      const wrapped = buildLayer3LoaderWrapper({
-        scriptId: script.id,
-        scriptName: script.name,
-        source: previewSource,
-        keyLabel,
-      });
-
-      res.json({
+    const source = getScriptSource(script.id);
+    if (source === null) {
+      res.status(404).json({
         layer: 'layer3',
-        httpStatus: 200,
-        contentType: 'text/plain',
-        preview: wrapped,
+        httpStatus: 404,
+        preview: '-- [404] Script payload missing',
+        error: 'Script payload missing',
       });
       return;
     }
 
-    res.status(400).json({ error: 'Invalid layer selection' });
+    const preview = buildLayer3LoaderWrapper({
+      scriptId: script.id,
+      scriptName: script.name,
+      source,
+      keyLabel,
+    });
+    res.json({
+      layer: 'layer3',
+      httpStatus: 200,
+      contentType: 'text/plain; charset=utf-8',
+      preview,
+    });
   });
 
   // =========================================================================

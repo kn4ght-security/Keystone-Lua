@@ -18,6 +18,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidScriptId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 32 && id.matches('^[A-Za-z0-9]{12,32}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -44,6 +48,60 @@ service cloud.firestore {
         data.email is string && data.email.size() <= 254 &&
         data.emailVerified is bool &&
         data.hasProfilePassword is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserScript(data, scriptId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'name', 'description', 'requireAuth', 'sizeBytes',
+          'sourceType', 'originalFilename', 'sha256', 'hasInlineSource',
+          'sourceCode', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'name', 'description', 'requireAuth', 'sizeBytes',
+          'sourceType', 'originalFilename', 'sha256', 'hasInlineSource',
+          'sourceCode', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidScriptId(data.id) && data.id == scriptId &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.requireAuth is bool &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 41943040 &&
+        data.sourceType is string && data.sourceType in ['pasted', 'uploaded'] &&
+        data.originalFilename is string && data.originalFilename.size() <= 120 &&
+        data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-f0-9]{64}$') &&
+        data.hasInlineSource is bool &&
+        data.sourceCode is string && data.sourceCode.size() <= 750000 &&
+        data.createdAtIso is string && data.createdAtIso.size() <= 40 &&
+        data.updatedAtIso is string && data.updatedAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserAuthKey(data, keyId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'key', 'label', 'scriptId', 'hwid',
+          'active', 'expiresAt', 'createdAtIso', 'lastUsedAtIso',
+          'uses', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'key', 'label', 'scriptId', 'hwid',
+          'active', 'expiresAt', 'createdAtIso', 'lastUsedAtIso',
+          'uses', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 64 && data.id == keyId &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid &&
+        data.key is string && data.key.size() >= 8 && data.key.size() <= 64 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+        data.scriptId is string && data.scriptId.size() >= 1 && data.scriptId.size() <= 32 &&
+        data.hwid is string && data.hwid.size() <= 128 &&
+        data.active is bool &&
+        data.expiresAt is string && data.expiresAt.size() <= 40 &&
+        data.createdAtIso is string && data.createdAtIso.size() <= 40 &&
+        data.lastUsedAtIso is string && data.lastUsedAtIso.size() <= 40 &&
+        data.uses is int && data.uses >= 0 &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -93,6 +151,62 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'emailVerified', 'hasProfilePassword', 'updatedAt']);
 
         allow delete: if false;
+      }
+
+      match /scripts/{scriptId} {
+        allow get: if isValidId(userId) && isValidScriptId(scriptId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidScriptId(scriptId) &&
+          isOwner(userId) &&
+          isValidUserScript(incoming(), scriptId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) &&
+          isValidScriptId(scriptId) &&
+          isOwner(userId) &&
+          isValidUserScript(incoming(), scriptId) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtIso == existing().createdAtIso &&
+          incoming().sha256 == existing().sha256 &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['requireAuth', 'updatedAtIso', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidScriptId(scriptId) && isOwner(userId);
+      }
+
+      match /keys/{keyId} {
+        allow get: if isValidId(userId) && isValidId(keyId) && keyId.size() <= 64 && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(keyId) &&
+          keyId.size() <= 64 &&
+          isOwner(userId) &&
+          isValidUserAuthKey(incoming(), keyId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) &&
+          isValidId(keyId) &&
+          keyId.size() <= 64 &&
+          isOwner(userId) &&
+          isValidUserAuthKey(incoming(), keyId) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid &&
+          incoming().key == existing().key &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdAtIso == existing().createdAtIso &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'hwid', 'lastUsedAtIso', 'uses', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(keyId) && keyId.size() <= 64 && isOwner(userId);
       }
     }
   }
