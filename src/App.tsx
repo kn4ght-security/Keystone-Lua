@@ -192,6 +192,8 @@ function WorkspaceApp() {
               name: fsItem.name,
               description: fsItem.description,
               requireAuth: fsItem.requireAuth,
+              obfuscatorEngine:
+                fsItem.obfuscatorEngine === 'catph' ? ('catph' as const) : ('azt' as const),
               sizeBytes: fsItem.sizeBytes,
               sourceType: fsItem.sourceType,
               originalFilename: fsItem.originalFilename || null,
@@ -913,7 +915,7 @@ function WorkspaceApp() {
                     <div>
                       <h2 className="text-lg font-semibold text-slate-100">Access Audit Log</h2>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Real-time record of Layer 1 403 traps, Layer 2 bootstrap handshakes, and Layer 3 wrapper deliveries.
+                        Real-time record of 403 endpoint traps, key checks, and full obfuscated script deliveries.
                       </p>
                     </div>
                     <span className="text-xs font-mono tabular-nums text-slate-400">

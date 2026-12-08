@@ -31,7 +31,7 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { AuthKeyItem, ScriptItem } from './types';
+import type { AuthKeyItem, HostedObfuscatorEngine, ScriptItem } from './types';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -287,6 +287,7 @@ export interface PersistedUserScript {
   name: string;
   description: string;
   requireAuth: boolean;
+  obfuscatorEngine?: HostedObfuscatorEngine;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string;
@@ -321,6 +322,7 @@ export async function saveScriptToFirestore(
     name: script.name.slice(0, 100),
     description: (script.description || '').slice(0, 1000),
     requireAuth: Boolean(script.requireAuth),
+    obfuscatorEngine: script.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
     sizeBytes: Math.max(1, Math.min(41_943_040, Math.floor(script.sizeBytes || 1))),
     sourceType: script.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
     originalFilename: (script.originalFilename || '').slice(0, 120),

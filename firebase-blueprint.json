@@ -108,6 +108,11 @@
           "type": "boolean",
           "description": "Whether script_key authentication is enforced."
         },
+        "obfuscatorEngine": {
+          "type": "string",
+          "enum": ["azt", "catph"],
+          "description": "Obfuscator compiler engine used for Layer 2 and Layer 3."
+        },
         "sizeBytes": {
           "type": "integer",
           "description": "Original Lua source payload size in bytes."

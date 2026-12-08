@@ -1,8 +1,11 @@
+export type HostedObfuscatorEngine = 'azt' | 'catph';
+
 export interface ScriptItem {
   id: string;
   name: string;
   description: string;
   requireAuth: boolean;
+  obfuscatorEngine?: HostedObfuscatorEngine;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
@@ -32,14 +35,14 @@ export interface AuthKeyItem {
 export interface AccessLogItem {
   id: string;
   scriptId: string;
-  layer: 'layer1_403' | 'layer2_bootstrap' | 'layer3_wrapper' | 'auth_denied';
+  layer: 'layer1_403' | 'protected_payload' | 'auth_denied';
   clientType: string;
   outcome: string;
   timestamp: string;
 }
 
 export interface LayerSimulationResult {
-  layer: 'layer1' | 'layer2' | 'layer3';
+  layer: 'layer1' | 'payload';
   httpStatus: number;
   contentType?: string;
   preview: string;
@@ -61,7 +64,7 @@ export interface UserProfile {
   updatedAt: string;
 }
 
-export type ObfuscatorEngine = 'azt' | 'azt_wrapper' | 'streaming';
+export type ObfuscatorEngine = 'catph' | 'azt' | 'streaming';
 
 export interface ObfuscateResult {
   engine: ObfuscatorEngine;

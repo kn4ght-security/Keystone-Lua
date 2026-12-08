@@ -1,7 +1,7 @@
 import { Check, Copy, FileCode2, ShieldCheck, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { MAX_UPLOAD_BYTES, createLoadstringScript, formatBytes } from '../api';
-import type { AuthKeyItem, ScriptItem } from '../types';
+import type { AuthKeyItem, HostedObfuscatorEngine, ScriptItem } from '../types';
 
 interface CreateLoadstringPanelProps {
   token: string;
@@ -41,6 +41,7 @@ export function CreateLoadstringPanel({
   const [code, setCode] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [requireAuth, setRequireAuth] = useState(true);
+  const [obfuscatorEngine, setObfuscatorEngine] = useState<HostedObfuscatorEngine>('azt');
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +54,7 @@ export function CreateLoadstringPanel({
       setCode(initialCode);
       onGeneratedChange(null);
       if (!name.trim()) {
-        setName('AZT Obfuscated Script');
+        setName('Obfuscated Script');
       }
       onConsumeInitialCode?.();
     }
@@ -136,6 +137,7 @@ export function CreateLoadstringPanel({
         name: trimmedName,
         description: description.trim(),
         requireAuth,
+        obfuscatorEngine,
         file: selectedFile,
         code,
       });
@@ -178,7 +180,7 @@ export function CreateLoadstringPanel({
           <div>
             <h2 className="text-xl font-semibold text-slate-100">Create Loadstring</h2>
             <p className="text-sm text-slate-400 mt-1">
-              Upload up to 40 MB or paste Lua source to generate a multi-layer protected endpoint.
+              Upload up to 40 MB or paste Lua source to generate a protected 403 endpoint delivering your full obfuscated script.
             </p>
           </div>
           <button
@@ -348,32 +350,57 @@ export function CreateLoadstringPanel({
           />
         </div>
 
-        {/* Lua Auth Mode */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-t border-[#252E42]">
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={requireAuth}
-              onChange={(e) => setRequireAuth(e.target.checked)}
-              className="mt-1 h-4 w-4 rounded border-[#252E42] bg-[#0B0E14] accent-sky-400"
-            />
-            <div>
-              <span className="block text-sm font-medium text-slate-100">
-                Require Lua Authentication Key (script_key)
-              </span>
-              <span className="block text-xs text-slate-400 mt-0.5">
-                Layer 2 &amp; Layer 3 verify an active key and HWID before decrypting the main script.
-              </span>
-            </div>
-          </label>
+        {/* Obfuscator Engine & Lua Auth Mode */}
+        <div className="space-y-4 pt-2 border-t border-[#252E42]">
+          <div>
+            <label
+              htmlFor="loadstring-obfuscator-engine"
+              className="block text-sm font-medium text-slate-200 mb-1.5"
+            >
+              Obfuscator Engine
+            </label>
+            <select
+              id="loadstring-obfuscator-engine"
+              value={obfuscatorEngine}
+              onChange={(e) => setObfuscatorEngine(e.target.value as HostedObfuscatorEngine)}
+              className="w-full px-3.5 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+            >
+              <option value="catph">Catph</option>
+              <option value="azt">AZT Obfuscator</option>
+            </select>
+            <p className="text-xs text-slate-400 mt-1">
+              {obfuscatorEngine === 'catph'
+                ? 'Compiles your full hosted script directly through Catph CustomVM (up to 1.5 MB AST, Streaming XOR above).'
+                : 'Compiles your full hosted script directly through AZT Obfuscator VM (up to 2 MB AST, Streaming XOR above).'}
+            </p>
+          </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-          >
-            {submitting ? 'Generating...' : 'Generate Loadstring'}
-          </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requireAuth}
+                onChange={(e) => setRequireAuth(e.target.checked)}
+                className="mt-1 h-4 w-4 rounded border-[#252E42] bg-[#0B0E14] accent-sky-400"
+              />
+              <div>
+                <span className="block text-sm font-medium text-slate-100">
+                  Require Lua Authentication Key (script_key)
+                </span>
+                <span className="block text-xs text-slate-400 mt-0.5">
+                  Verifies an active key and HWID before serving the full obfuscated script.
+                </span>
+              </div>
+            </label>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              {submitting ? 'Generating...' : 'Generate Loadstring'}
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -425,6 +452,10 @@ export function CreateLoadstringPanel({
               <span className="font-mono tabular-nums">{formatBytes(generated.sizeBytes)}</span>
               <span aria-hidden="true">·</span>
               <span>{generated.requireAuth ? 'Auth Required' : 'Public Loader'}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-sky-300">
+                {generated.obfuscatorEngine === 'catph' ? 'Catph CustomVM' : 'AZT VM'}
+              </span>
             </div>
 
             <div>
@@ -490,19 +521,18 @@ export function CreateLoadstringPanel({
               <p className="font-medium text-slate-100">Active Protection Pipeline</p>
               <div className="space-y-1.5 text-slate-400">
                 <p>
-                  01. <span className="text-slate-200">403 Unauthorized Endpoint</span> — PC &amp;
-                  mobile browsers see this loadstring and loop infinitely if accessing the protected
-                  loader.
+                  01. <span className="text-slate-200">Protected Link · 403 Endpoint</span> — PC
+                  &amp; mobile browsers or unauthorized accesses loop infinitely on the 403
+                  Unauthorized Endpoint page.
                 </p>
                 <p>
-                  02. <span className="text-slate-200">Obfuscated Bootstrap (Azt VM)</span> —
-                  Non-browser bypass attempts receive a Luau VM-compiled bootstrapper with
-                  anti-tamper and anti-hook guards that re-enforces the protected loader.
-                </p>
-                <p>
-                  03. <span className="text-slate-200">Loader Wrapper + Azt-Obfuscated Script</span> —
-                  Final authenticated delivery wraps your Azt-Obfuscator bytecode VM (512-bit
-                  checksum, RC4, lazy constant pool, anti-dump) inside a sandboxed closure.
+                  02.{' '}
+                  <span className="text-slate-200">
+                    Full Obfuscated Script (
+                    {generated.obfuscatorEngine === 'catph' ? 'Catph' : 'AZT Obfuscator'})
+                  </span>{' '}
+                  — Authorized Lua clients receive the full obfuscated script directly with{' '}
+                  {generated.requireAuth ? 'script_key & HWID verification.' : 'zero extra hops.'}
                 </p>
               </div>
             </div>
@@ -514,7 +544,7 @@ export function CreateLoadstringPanel({
                   onClick={() => onInspectScript(generated.id)}
                   className="flex-1 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap"
                 >
-                  Inspect Protection Layers
+                  Inspect Endpoint
                 </button>
               ) : (
                 <button

@@ -20,7 +20,7 @@ interface ObfuscatorPanelProps {
   onUseInLoadstring: (obfuscatedCode: string) => void;
 }
 
-const SAMPLE_OBFUSCATOR_LUA = `-- AZT Obfuscator Sample Script
+const SAMPLE_OBFUSCATOR_LUA = `-- Keystone Lua Sample Script
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
@@ -42,7 +42,7 @@ print(computeScore(name, 42))`;
 const MAX_PREVIEW_CHARS = 240_000;
 
 export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelProps) {
-  const [engine, setEngine] = useState<ObfuscatorEngine>('azt');
+  const [engine, setEngine] = useState<ObfuscatorEngine>('catph');
   const [sourceCode, setSourceCode] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -81,9 +81,6 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
       return;
     }
     setSelectedFile(file);
-    if (file.size > 2 * 1024 * 1024) {
-      setEngine('streaming');
-    }
   }
 
   function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
@@ -178,7 +175,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
     setError(null);
     if (result.outputBytes > MAX_UPLOAD_BYTES) {
       setError(
-        `Obfuscated output is ${formatBytes(result.outputBytes)}, which exceeds the 40 MB loadstring limit. Upload your original file directly in Create Loadstring — Layer 3 obfuscates it automatically.`
+        `Obfuscated output is ${formatBytes(result.outputBytes)}, which exceeds the 40 MB loadstring limit. Upload your original file directly in Create Loadstring — it obfuscates automatically.`
       );
       return;
     }
@@ -212,7 +209,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <div>
             <h2 className="text-xl font-semibold text-slate-100">Lua Obfuscator</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Upload up to 40 MB or paste Lua source. Default: AZT Obfuscator (Luau AST &amp; IR VM).
+              Upload up to 40 MB or paste Lua source to compile with Catph or AZT Obfuscator.
             </p>
           </div>
 
@@ -323,7 +320,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           </div>
         </div>
 
-        {/* Engine Selection (Default: AZT Obfuscator) */}
+        {/* Engine Selection */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label htmlFor="obf-engine" className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -335,9 +332,8 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               onChange={(e) => setEngine(e.target.value as ObfuscatorEngine)}
               className="w-full px-3 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
             >
-              <option value="azt">AZT Obfuscator (Default)</option>
-              <option value="azt_wrapper">AZT Obfuscator + Loader Wrapper</option>
-              <option value="streaming">Streaming XOR + Base64 (Up to 40 MB)</option>
+              <option value="catph">Catph</option>
+              <option value="azt">AZT Obfuscator</option>
             </select>
           </div>
 
@@ -350,45 +346,42 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               type="text"
               value={seedInput}
               onChange={(e) => setSeedInput(e.target.value)}
-              disabled={engine === 'streaming'}
               placeholder="Auto random seed"
-              className="w-full px-3 py-2.5 text-sm font-mono bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 disabled:opacity-50"
+              className="w-full px-3 py-2.5 text-sm font-mono bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
             />
           </div>
         </div>
 
-        {/* AZT Protection Flags */}
-        {engine !== 'streaming' && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
-            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableAntiTamper}
-                onChange={(e) => setEnableAntiTamper(e.target.checked)}
-                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-              />
-              <span>Anti-Tamper</span>
-            </label>
-            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableAntiHook}
-                onChange={(e) => setEnableAntiHook(e.target.checked)}
-                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-              />
-              <span>Anti-Hook</span>
-            </label>
-            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableAntiDump}
-                onChange={(e) => setEnableAntiDump(e.target.checked)}
-                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-              />
-              <span>Anti-Dump</span>
-            </label>
-          </div>
-        )}
+        {/* Protection Flags */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
+          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={enableAntiTamper}
+              onChange={(e) => setEnableAntiTamper(e.target.checked)}
+              className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+            />
+            <span>Anti-Tamper</span>
+          </label>
+          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={enableAntiHook}
+              onChange={(e) => setEnableAntiHook(e.target.checked)}
+              className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+            />
+            <span>Anti-Hook</span>
+          </label>
+          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={enableAntiDump}
+              onChange={(e) => setEnableAntiDump(e.target.checked)}
+              className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+            />
+            <span>Anti-Dump</span>
+          </label>
+        </div>
 
         {/* Source Input */}
         <div>
@@ -438,9 +431,13 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <span className="text-xs text-slate-400">
             {busy && progressText
               ? progressText
-              : activePayloadBytes > 2 * 1024 * 1024
-                ? 'Payloads over 2 MB automatically use Streaming XOR.'
-                : 'AZT Obfuscator compiles up to 2 MB directly into VM bytecode.'}
+              : engine === 'catph'
+                ? activePayloadBytes > 1_500_000
+                  ? 'Payloads over 1.5 MB automatically use Streaming XOR.'
+                  : 'Catph CustomVM + StringXOR + ConstantArray (up to 1.5 MB).'
+                : activePayloadBytes > 2 * 1024 * 1024
+                  ? 'Payloads over 2 MB automatically use Streaming XOR.'
+                  : 'AZT Obfuscator 512-bit RC4 VM + Anti-Tamper (up to 2 MB).'}
           </span>
           <button
             type="submit"
@@ -460,7 +457,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
             <p className="text-xs text-slate-400 mt-1">
               {result
                 ? `${result.engineLabel} · Compiled in ${result.elapsedMs} ms`
-                : 'Ready to compile with AZT Obfuscator'}
+                : `Ready to compile with ${engine === 'catph' ? 'Catph' : 'AZT Obfuscator'}`}
             </p>
           </div>
 

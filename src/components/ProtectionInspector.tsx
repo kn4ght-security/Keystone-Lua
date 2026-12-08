@@ -12,7 +12,7 @@ interface ProtectionInspectorProps {
   onGoCreate: () => void;
 }
 
-type LayerTab = 'layer1' | 'layer2' | 'layer3';
+type InspectorTab = 'payload' | 'layer1';
 
 export function ProtectionInspector({
   token,
@@ -25,7 +25,7 @@ export function ProtectionInspector({
   const activeScript =
     scripts.find((s) => s.id === selectedScriptId) || scripts[0] || null;
 
-  const [layerTab, setLayerTab] = useState<LayerTab>('layer1');
+  const [activeTab, setActiveTab] = useState<InspectorTab>('payload');
   const [viewportMode, setViewportMode] = useState<'desktop' | 'mobile'>('desktop');
   const [testKey, setTestKey] = useState('');
   const [loading, setLoading] = useState(false);
@@ -44,11 +44,11 @@ export function ProtectionInspector({
   }, [activeScript?.id, matchingKeys.length]);
 
   useEffect(() => {
-    if (!activeScript || layerTab === 'layer1') return;
+    if (!activeScript || activeTab === 'layer1') return;
     let cancelled = false;
     setLoading(true);
     simulateLayer(token, activeScript.id, {
-      layer: layerTab,
+      layer: 'payload',
       scriptKey: testKey,
       hwid: 'INSPECTOR-WORKSTATION',
     })
@@ -62,14 +62,14 @@ export function ProtectionInspector({
     return () => {
       cancelled = true;
     };
-  }, [activeScript?.id, layerTab, token]);
+  }, [activeScript?.id, activeTab, token]);
 
-  async function runSimulation(targetLayer: LayerTab, overrideKey?: string) {
+  async function runSimulation(overrideKey?: string) {
     if (!activeScript) return;
     setLoading(true);
     try {
       const res = await simulateLayer(token, activeScript.id, {
-        layer: targetLayer,
+        layer: 'payload',
         scriptKey: overrideKey !== undefined ? overrideKey : testKey,
         hwid: 'INSPECTOR-WORKSTATION',
       });
@@ -92,8 +92,8 @@ export function ProtectionInspector({
       <div className="bg-[#121722] border border-[#252E42] rounded-xl p-10 text-center space-y-3">
         <h2 className="text-lg font-semibold text-slate-100">No scripts in vault yet</h2>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Create a script first to inspect its live Layer 1 403 endpoint, Layer 2 obfuscated
-          bootstrap, and Layer 3 loader wrapper.
+          Create a script first to inspect its 403 Unauthorized Endpoint and full obfuscated script
+          delivery.
         </p>
         <button
           type="button"
@@ -108,7 +108,7 @@ export function ProtectionInspector({
 
   return (
     <div className="space-y-6">
-      {/* Top Selector & Layer Tabs */}
+      {/* Top Selector & Tabs */}
       <div className="bg-[#121722] border border-[#252E42] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <label htmlFor="inspector-script-select" className="text-xs font-medium text-slate-400">
@@ -134,47 +134,136 @@ export function ProtectionInspector({
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0E14] border border-[#252E42] rounded-lg">
           <button
             type="button"
-            onClick={() => setLayerTab('layer1')}
+            onClick={() => setActiveTab('payload')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              layerTab === 'layer1'
+              activeTab === 'payload'
                 ? 'bg-[#171D2B] text-sky-400'
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            Layer 1 · 403 Endpoint
+            1 · Full Obfuscated Script
           </button>
           <button
             type="button"
-            onClick={() => setLayerTab('layer2')}
+            onClick={() => setActiveTab('layer1')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              layerTab === 'layer2'
+              activeTab === 'layer1'
                 ? 'bg-[#171D2B] text-sky-400'
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            Layer 2 · Obfuscated Bootstrap
-          </button>
-          <button
-            type="button"
-            onClick={() => setLayerTab('layer3')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              layerTab === 'layer3'
-                ? 'bg-[#171D2B] text-sky-400'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Layer 3 · Loader Wrapper
+            2 · 403 Endpoint
           </button>
         </div>
       </div>
 
-      {/* Layer 1: Live 403 Unauthorized Endpoint (PC & Mobile + Infinite Loop Trap) */}
-      {layerTab === 'layer1' && (
+      {/* Full Obfuscated Script Preview */}
+      {activeTab === 'payload' && (
+        <div className="bg-[#121722] border border-[#252E42] rounded-xl p-6 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#252E42]">
+            <div>
+              <h3 className="text-lg font-semibold text-slate-100">
+                Full Obfuscated Script ({activeScript.obfuscatorEngine === 'catph' ? 'Catph' : 'AZT Obfuscator'})
+              </h3>
+              <p className="text-xs text-slate-400 mt-1">
+                {activeScript.obfuscatorEngine === 'catph'
+                  ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
+                  : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyPreview}
+              disabled={!result?.preview}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? 'Copied' : 'Copy Script'}
+            </button>
+          </div>
+
+          {activeScript.requireAuth && (
+            <div className="flex flex-col md:flex-row md:items-end gap-3 p-4 bg-[#0B0E14] border border-[#252E42] rounded-lg">
+              <div className="flex-1">
+                <label htmlFor="sim-key-input" className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Test Lua Auth Key (script_key)
+                </label>
+                <input
+                  id="sim-key-input"
+                  type="text"
+                  value={testKey}
+                  onChange={(e) => setTestKey(e.target.value)}
+                  placeholder="Enter an active KSL-... key or test an invalid key"
+                  className="w-full px-3 py-2 font-mono text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+                />
+              </div>
+
+              {matchingKeys.length > 0 && (
+                <div>
+                  <label htmlFor="sim-key-pick" className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Pick Saved Key
+                  </label>
+                  <select
+                    id="sim-key-pick"
+                    value={matchingKeys.some((k) => k.key === testKey) ? testKey : ''}
+                    onChange={(e) => {
+                      setTestKey(e.target.value);
+                      runSimulation(e.target.value);
+                    }}
+                    className="px-3 py-2 font-mono text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+                  >
+                    <option value="">Select active key...</option>
+                    {matchingKeys.map((k) => (
+                      <option key={k.id} value={k.key}>
+                        {k.label} ({k.key})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => runSimulation()}
+                disabled={loading}
+                className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                {loading ? 'Verifying...' : 'Verify & Render Script'}
+              </button>
+            </div>
+          )}
+
+          {result && (
+            <div className="flex items-center gap-3 text-xs">
+              <span
+                className={`font-mono font-medium ${
+                  result.httpStatus === 200 ? 'text-emerald-400' : 'text-red-400'
+                }`}
+              >
+                HTTP {result.httpStatus}
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="text-slate-300">
+                {result.httpStatus === 200
+                  ? 'Verified — Full Obfuscated Script delivered directly'
+                  : result.error || 'Rejected by Protected Endpoint'}
+              </span>
+            </div>
+          )}
+
+          <pre className="p-4 bg-[#080B10] border border-[#252E42] rounded-lg font-mono text-xs leading-relaxed text-slate-200 overflow-x-auto max-h-[540px]">
+            {loading ? 'Compiling obfuscated script...' : result?.preview || ''}
+          </pre>
+        </div>
+      )}
+
+      {/* 403 Unauthorized Endpoint (PC & Mobile + Infinite Loop) */}
+      {activeTab === 'layer1' && (
         <div className="bg-[#121722] border border-[#252E42] rounded-xl p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#252E42]">
             <div>
               <h3 className="text-lg font-semibold text-slate-100">
-                Layer 1 · 403 Unauthorized Endpoint (PC &amp; Mobile)
+                403 Unauthorized Endpoint (PC &amp; Mobile)
               </h3>
               <p className="text-xs text-slate-400 mt-1">
                 Browser visits to <span className="font-mono text-slate-200">{activeScript.endpointUrl}</span>{' '}
@@ -236,147 +325,6 @@ export function ProtectionInspector({
               }`}
             />
           </div>
-        </div>
-      )}
-
-      {/* Layer 2: Obfuscated Bootstrap */}
-      {layerTab === 'layer2' && (
-        <div className="bg-[#121722] border border-[#252E42] rounded-xl p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#252E42]">
-            <div>
-              <h3 className="text-lg font-semibold text-slate-100">
-                Layer 2 · Obfuscated Bootstrap (Azt-Obfuscator VM)
-              </h3>
-              <p className="text-xs text-slate-400 mt-1">
-                Served if someone bypasses browser checks. Compiled with Azt-Obfuscator (512-bit
-                checksum, RC4, anti-tamper, anti-hook) and a single-use HMAC nonce that falls back
-                to the Protected Loader trap if tampered.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => runSimulation('layer2')}
-                disabled={loading}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-200 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 whitespace-nowrap"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> Rotate Nonce
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyPreview}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 whitespace-nowrap"
-              >
-                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? 'Copied' : 'Copy Lua'}
-              </button>
-            </div>
-          </div>
-
-          <pre className="p-4 bg-[#080B10] border border-[#252E42] rounded-lg font-mono text-xs leading-relaxed text-slate-200 overflow-x-auto max-h-[540px]">
-            {loading ? 'Generating obfuscated bootstrap...' : result?.preview || ''}
-          </pre>
-        </div>
-      )}
-
-      {/* Layer 3: Final Loader Wrapper + Obfuscated Main Script */}
-      {layerTab === 'layer3' && (
-        <div className="bg-[#121722] border border-[#252E42] rounded-xl p-6 space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#252E42]">
-            <div>
-              <h3 className="text-lg font-semibold text-slate-100">
-                Layer 3 · Loader Wrapper + Azt-Obfuscator Main Script
-              </h3>
-              <p className="text-xs text-slate-400 mt-1">
-                Final protection tier delivered only after Layer 2 passes key &amp; nonce validation.
-                Sandboxes execution in <span className="font-mono text-slate-200">xpcall</span> and
-                wraps your Azt-Obfuscator compiled Luau bytecode VM with lazy constants, RC4, and
-                anti-dump protection.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyPreview}
-              disabled={!result?.preview}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? 'Copied' : 'Copy Wrapper'}
-            </button>
-          </div>
-
-          {activeScript.requireAuth && (
-            <div className="flex flex-col md:flex-row md:items-end gap-3 p-4 bg-[#0B0E14] border border-[#252E42] rounded-lg">
-              <div className="flex-1">
-                <label htmlFor="sim-key-input" className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Test Lua Auth Key (script_key)
-                </label>
-                <input
-                  id="sim-key-input"
-                  type="text"
-                  value={testKey}
-                  onChange={(e) => setTestKey(e.target.value)}
-                  placeholder="Enter an active KSL-... key or test an invalid key"
-                  className="w-full px-3 py-2 font-mono text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
-                />
-              </div>
-
-              {matchingKeys.length > 0 && (
-                <div>
-                  <label htmlFor="sim-key-pick" className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Pick Saved Key
-                  </label>
-                  <select
-                    id="sim-key-pick"
-                    value={matchingKeys.some((k) => k.key === testKey) ? testKey : ''}
-                    onChange={(e) => {
-                      setTestKey(e.target.value);
-                      runSimulation('layer3', e.target.value);
-                    }}
-                    className="px-3 py-2 font-mono text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
-                  >
-                    <option value="">Select active key...</option>
-                    {matchingKeys.map((k) => (
-                      <option key={k.id} value={k.key}>
-                        {k.label} ({k.key})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => runSimulation('layer3')}
-                disabled={loading}
-                className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap shrink-0"
-              >
-                {loading ? 'Verifying...' : 'Verify & Render Layer 3'}
-              </button>
-            </div>
-          )}
-
-          {result && (
-            <div className="flex items-center gap-3 text-xs">
-              <span
-                className={`font-mono font-medium ${
-                  result.httpStatus === 200 ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                HTTP {result.httpStatus}
-              </span>
-              <span className="text-slate-500">·</span>
-              <span className="text-slate-300">
-                {result.httpStatus === 200
-                  ? 'Authenticated — Loader Wrapper + Obfuscated Main Script generated'
-                  : result.error || 'Rejected by Protected Loader'}
-              </span>
-            </div>
-          )}
-
-          <pre className="p-4 bg-[#080B10] border border-[#252E42] rounded-lg font-mono text-xs leading-relaxed text-slate-200 overflow-x-auto max-h-[540px]">
-            {loading ? 'Encrypting main script into loader wrapper...' : result?.preview || ''}
-          </pre>
         </div>
       )}
     </div>

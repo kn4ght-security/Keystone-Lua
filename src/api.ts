@@ -1,6 +1,7 @@
 import type {
   AccessLogItem,
   AuthKeyItem,
+  HostedObfuscatorEngine,
   LayerSimulationResult,
   ObfuscateResult,
   ObfuscatorEngine,
@@ -135,6 +136,7 @@ export async function restoreWorkspaceRecords(
       name: string;
       description: string;
       requireAuth: boolean;
+      obfuscatorEngine?: HostedObfuscatorEngine;
       sizeBytes: number;
       sourceType: 'pasted' | 'uploaded';
       originalFilename: string | null;
@@ -186,6 +188,7 @@ async function uploadInChunks(
     name: string;
     description: string;
     requireAuth: boolean;
+    obfuscatorEngine: HostedObfuscatorEngine;
     sourceType: 'uploaded' | 'pasted';
     originalFilename: string | null;
   }
@@ -222,6 +225,7 @@ async function uploadInChunks(
       name: meta.name,
       description: meta.description,
       requireAuth: meta.requireAuth,
+      obfuscatorEngine: meta.obfuscatorEngine,
       sourceType: meta.sourceType,
       originalFilename: meta.originalFilename,
     }),
@@ -239,6 +243,7 @@ export async function createLoadstringScript(
     name: string;
     description: string;
     requireAuth: boolean;
+    obfuscatorEngine: HostedObfuscatorEngine;
     file: File | null;
     code: string;
   }
@@ -253,6 +258,7 @@ export async function createLoadstringScript(
         name: payload.name,
         description: payload.description,
         requireAuth: payload.requireAuth,
+        obfuscatorEngine: payload.obfuscatorEngine,
         sourceType: 'uploaded',
         originalFilename: payload.file.name,
       });
@@ -262,6 +268,7 @@ export async function createLoadstringScript(
     form.append('name', payload.name);
     form.append('description', payload.description);
     form.append('requireAuth', String(payload.requireAuth));
+    form.append('obfuscatorEngine', payload.obfuscatorEngine);
     form.append('file', payload.file);
     const res = await fetch('/api/scripts', {
       method: 'POST',
@@ -284,6 +291,7 @@ export async function createLoadstringScript(
       name: payload.name,
       description: payload.description,
       requireAuth: payload.requireAuth,
+      obfuscatorEngine: payload.obfuscatorEngine,
       sourceType: 'pasted',
       originalFilename: null,
     });
@@ -296,6 +304,7 @@ export async function createLoadstringScript(
       name: payload.name,
       description: payload.description,
       requireAuth: payload.requireAuth,
+      obfuscatorEngine: payload.obfuscatorEngine,
       code: payload.code,
     }),
   });
@@ -387,7 +396,7 @@ export async function fetchAccessLogs(token: string): Promise<AccessLogItem[]> {
 export async function simulateLayer(
   token: string,
   scriptId: string,
-  payload: { layer: 'layer1' | 'layer2' | 'layer3'; scriptKey?: string; hwid?: string }
+  payload: { layer: 'layer1' | 'payload'; scriptKey?: string; hwid?: string }
 ): Promise<LayerSimulationResult> {
   const res = await fetch(`/api/inspector/${encodeURIComponent(scriptId)}/simulate`, {
     method: 'POST',

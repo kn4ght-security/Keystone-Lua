@@ -10,10 +10,10 @@ import {
   type AuthedRequest,
 } from './server/authRoutes.ts';
 import {
-  buildLayer2ObfuscatedBootstrap,
-  buildLayer3LoaderWrapper,
+  buildFullObfuscatedScriptForEngine,
   buildLoadstringCode,
-  obfuscateLuaStandalone,
+  buildProtectedAuthBridgeForEngine,
+  obfuscateLuaStandaloneAsync,
   render403UnauthorizedHtml,
   type StandaloneObfuscatorEngine,
 } from './server/luaObfuscator.ts';
@@ -35,8 +35,9 @@ import {
   restoreAuthKeyRecord,
   restoreScriptRecord,
   toggleKeyActive,
-  updateScriptAuthMode,
+  updateScriptSettings,
   verifyLuaAuthKey,
+  type HostedObfuscatorEngine,
 } from './server/storage.ts';
 
 dotenv.config();
@@ -49,9 +50,6 @@ const SERVER_HMAC_SECRET =
   process.env.LUA_HMAC_SECRET && process.env.LUA_HMAC_SECRET.trim().length >= 16
     ? process.env.LUA_HMAC_SECRET.trim()
     : crypto.randomBytes(32).toString('hex');
-
-// Single-use nonce store for Layer 2 -> Layer 3 handshakes
-const consumedNonces = new Map<string, number>();
 
 // Temporary chunked upload sessions for large scripts up to 40 MB (avoids 32 MB proxy cap)
 interface PendingUpload {
@@ -75,11 +73,6 @@ const OBFUSCATE_DOWNLOAD_SLICE_MAX = 12 * 1024 * 1024;
 
 function cleanupExpiredState(): void {
   const now = Date.now();
-  for (const [nonce, exp] of consumedNonces.entries()) {
-    if (exp < now) {
-      consumedNonces.delete(nonce);
-    }
-  }
   for (const [uploadId, entry] of pendingUploads.entries()) {
     if (entry.expiresAt < now) {
       pendingUploads.delete(uploadId);
@@ -92,19 +85,6 @@ function cleanupExpiredState(): void {
   }
 }
 setInterval(cleanupExpiredState, 60_000).unref();
-
-function signPayload(data: string): string {
-  return crypto.createHmac('sha256', SERVER_HMAC_SECRET).update(data).digest('hex');
-}
-
-function safeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-  } catch {
-    return false;
-  }
-}
 
 function requireWorkspaceAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const claims = verifySessionToken(SERVER_HMAC_SECRET, req.headers.authorization);
@@ -198,41 +178,6 @@ function isBrowserRequest(req: Request): boolean {
   return false;
 }
 
-function createBootstrapNonce(scriptId: string): {
-  nonce: string;
-  expiresAtMs: number;
-  signature: string;
-} {
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const expiresAtMs = Date.now() + 90_000;
-  const signature = signPayload(`bs:${scriptId}:${nonce}:${expiresAtMs}`);
-  return { nonce, expiresAtMs, signature };
-}
-
-function verifyAndConsumeBootstrapNonce(
-  scriptId: string,
-  nonce: string | undefined,
-  expStr: string | undefined,
-  sig: string | undefined
-): { ok: boolean; reason: string } {
-  if (!nonce || !expStr || !sig) {
-    return { ok: false, reason: 'Missing bootstrap handshake token' };
-  }
-  const expMs = Number(expStr);
-  if (!Number.isFinite(expMs) || expMs < Date.now()) {
-    return { ok: false, reason: 'Bootstrap handshake expired' };
-  }
-  if (consumedNonces.has(nonce)) {
-    return { ok: false, reason: 'Bootstrap nonce already consumed' };
-  }
-  const expected = signPayload(`bs:${scriptId}:${nonce}:${expMs}`);
-  if (!safeEqualHex(sig, expected)) {
-    return { ok: false, reason: 'Invalid bootstrap signature' };
-  }
-  consumedNonces.set(nonce, expMs);
-  return { ok: true, reason: 'Verified' };
-}
-
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
@@ -271,6 +216,7 @@ async function startServer(): Promise<void> {
         name?: unknown;
         description?: unknown;
         requireAuth?: unknown;
+        obfuscatorEngine?: unknown;
         sizeBytes?: unknown;
         sourceType?: unknown;
         originalFilename?: unknown;
@@ -306,6 +252,7 @@ async function startServer(): Promise<void> {
             name: item.name,
             description: typeof item.description === 'string' ? item.description : '',
             requireAuth: Boolean(item.requireAuth),
+            obfuscatorEngine: item.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
             sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : item.sourceCode.length,
             sourceType: item.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
             originalFilename:
@@ -389,6 +336,8 @@ async function startServer(): Promise<void> {
       const rawDescription = typeof body.description === 'string' ? body.description.trim() : '';
       const requireAuth =
         body.requireAuth === true || body.requireAuth === 'true' || body.requireAuth === '1';
+      const obfuscatorEngine: HostedObfuscatorEngine =
+        body.obfuscatorEngine === 'catph' ? 'catph' : 'azt';
 
       if (!rawName || rawName.length > 100) {
         res.status(400).json({ error: 'Script name is required (max 100 characters).' });
@@ -432,6 +381,7 @@ async function startServer(): Promise<void> {
           description: rawDescription,
           codeBuffer,
           requireAuth,
+          obfuscatorEngine,
           sourceType,
           originalFilename,
         });
@@ -523,6 +473,8 @@ async function startServer(): Promise<void> {
     const rawDescription = typeof body.description === 'string' ? body.description.trim() : '';
     const requireAuth =
       body.requireAuth === true || body.requireAuth === 'true' || body.requireAuth === '1';
+    const obfuscatorEngine: HostedObfuscatorEngine =
+      body.obfuscatorEngine === 'catph' ? 'catph' : 'azt';
     const sourceType = body.sourceType === 'uploaded' ? 'uploaded' : 'pasted';
     const originalFilename =
       typeof body.originalFilename === 'string' && body.originalFilename.trim()
@@ -572,6 +524,7 @@ async function startServer(): Promise<void> {
         description: rawDescription,
         codeBuffer: fullBuffer,
         requireAuth,
+        obfuscatorEngine,
         sourceType,
         originalFilename,
       });
@@ -597,12 +550,19 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Invalid script ID' });
       return;
     }
-    const body = req.body as { requireAuth?: unknown };
-    if (typeof body.requireAuth !== 'boolean') {
-      res.status(400).json({ error: 'requireAuth boolean is required' });
+    const body = req.body as { requireAuth?: unknown; obfuscatorEngine?: unknown };
+    const updates: { requireAuth?: boolean; obfuscatorEngine?: HostedObfuscatorEngine } = {};
+    if (typeof body.requireAuth === 'boolean') {
+      updates.requireAuth = body.requireAuth;
+    }
+    if (body.obfuscatorEngine === 'azt' || body.obfuscatorEngine === 'catph') {
+      updates.obfuscatorEngine = body.obfuscatorEngine;
+    }
+    if (updates.requireAuth === undefined && updates.obfuscatorEngine === undefined) {
+      res.status(400).json({ error: 'requireAuth or obfuscatorEngine is required' });
       return;
     }
-    const updated = updateScriptAuthMode(scriptId, body.requireAuth);
+    const updated = updateScriptSettings(scriptId, updates);
     if (!updated) {
       res.status(404).json({ error: 'Script not found' });
       return;
@@ -707,15 +667,17 @@ async function startServer(): Promise<void> {
     return fallback;
   }
 
-  function executeStandaloneObfuscation(
+  async function executeStandaloneObfuscation(
     res: Response,
     uid: string,
     source: string,
     body: Record<string, unknown>
-  ): void {
-    const rawEngine = typeof body.engine === 'string' ? body.engine.trim() : 'azt';
+  ): Promise<void> {
+    const rawEngine = typeof body.engine === 'string' ? body.engine.trim() : 'catph';
     const engine: StandaloneObfuscatorEngine =
-      rawEngine === 'azt_wrapper' || rawEngine === 'streaming' ? rawEngine : 'azt';
+      rawEngine === 'catph' || rawEngine === 'azt' || rawEngine === 'streaming'
+        ? rawEngine
+        : 'catph';
 
     let seed: number | undefined;
     if (typeof body.seed === 'number' && Number.isFinite(body.seed)) {
@@ -728,7 +690,7 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const result = obfuscateLuaStandalone({
+      const result = await obfuscateLuaStandaloneAsync({
         source,
         engine,
         seed,
@@ -791,7 +753,7 @@ async function startServer(): Promise<void> {
         next();
       }
     },
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const body = (req.body || {}) as Record<string, unknown>;
       let code = '';
       if (req.file) {
@@ -815,59 +777,65 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      executeStandaloneObfuscation(res, req.authUid || 'anonymous', code, body);
+      await executeStandaloneObfuscation(res, req.authUid || 'anonymous', code, body);
     }
   );
 
   // Finalize chunked upload for Standalone Obfuscator (up to 40 MB)
-  app.post('/api/obfuscate/upload-complete', requireWorkspaceAuth, (req: AuthedRequest, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const uploadId = typeof body.uploadId === 'string' ? body.uploadId.trim() : '';
+  app.post(
+    '/api/obfuscate/upload-complete',
+    requireWorkspaceAuth,
+    async (req: AuthedRequest, res) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const uploadId = typeof body.uploadId === 'string' ? body.uploadId.trim() : '';
 
-    if (!/^[a-f0-9]{16,64}$/.test(uploadId)) {
-      res.status(400).json({ error: 'Invalid upload ID.' });
-      return;
-    }
-
-    const session = pendingUploads.get(uploadId);
-    if (!session) {
-      res.status(400).json({ error: 'Upload session not found or expired.' });
-      return;
-    }
-    if (session.uid !== (req.authUid || 'anonymous')) {
-      res.status(403).json({ error: 'Upload session belongs to another user.' });
-      return;
-    }
-
-    const ordered: Buffer[] = [];
-    for (let i = 0; i < session.totalChunks; i++) {
-      const part = session.chunks.get(i);
-      if (!part) {
-        res.status(400).json({ error: `Missing upload chunk ${i + 1} of ${session.totalChunks}` });
+      if (!/^[a-f0-9]{16,64}$/.test(uploadId)) {
+        res.status(400).json({ error: 'Invalid upload ID.' });
         return;
       }
-      ordered.push(part);
-    }
 
-    pendingUploads.delete(uploadId);
-    const fullBuffer = Buffer.concat(ordered);
-    if (fullBuffer.byteLength === 0) {
-      res.status(400).json({ error: 'Uploaded payload is empty.' });
-      return;
-    }
-    if (fullBuffer.byteLength > MAX_UPLOAD_BYTES) {
-      res.status(413).json({ error: 'Input script exceeds the 40 MB maximum limit.' });
-      return;
-    }
+      const session = pendingUploads.get(uploadId);
+      if (!session) {
+        res.status(400).json({ error: 'Upload session not found or expired.' });
+        return;
+      }
+      if (session.uid !== (req.authUid || 'anonymous')) {
+        res.status(403).json({ error: 'Upload session belongs to another user.' });
+        return;
+      }
 
-    const code = fullBuffer.toString('utf8');
-    if (!code.trim()) {
-      res.status(400).json({ error: 'Uploaded Lua file is empty.' });
-      return;
-    }
+      const ordered: Buffer[] = [];
+      for (let i = 0; i < session.totalChunks; i++) {
+        const part = session.chunks.get(i);
+        if (!part) {
+          res
+            .status(400)
+            .json({ error: `Missing upload chunk ${i + 1} of ${session.totalChunks}` });
+          return;
+        }
+        ordered.push(part);
+      }
 
-    executeStandaloneObfuscation(res, req.authUid || 'anonymous', code, body);
-  });
+      pendingUploads.delete(uploadId);
+      const fullBuffer = Buffer.concat(ordered);
+      if (fullBuffer.byteLength === 0) {
+        res.status(400).json({ error: 'Uploaded payload is empty.' });
+        return;
+      }
+      if (fullBuffer.byteLength > MAX_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'Input script exceeds the 40 MB maximum limit.' });
+        return;
+      }
+
+      const code = fullBuffer.toString('utf8');
+      if (!code.trim()) {
+        res.status(400).json({ error: 'Uploaded Lua file is empty.' });
+        return;
+      }
+
+      await executeStandaloneObfuscation(res, req.authUid || 'anonymous', code, body);
+    }
+  );
 
   // Chunked download endpoint for oversized obfuscated outputs (> 12 MB)
   app.get(
@@ -922,8 +890,8 @@ async function startServer(): Promise<void> {
     res.json({ logs: listAccessLogs() });
   });
 
-  // Protection Layers simulator for Inspector tab
-  app.post('/api/inspector/:scriptId/simulate', requireWorkspaceAuth, (req, res) => {
+  // Protection Inspector simulator (403 Endpoint & Full Obfuscated Script)
+  app.post('/api/inspector/:scriptId/simulate', requireWorkspaceAuth, async (req, res) => {
     const { scriptId } = req.params;
     if (!SCRIPT_ID_REGEX.test(scriptId)) {
       res.status(400).json({ error: 'Invalid script ID' });
@@ -941,10 +909,7 @@ async function startServer(): Promise<void> {
       scriptKey?: unknown;
       hwid?: unknown;
     };
-    const layer =
-      body.layer === 'layer1' || body.layer === 'layer2' || body.layer === 'layer3'
-        ? body.layer
-        : 'layer2';
+    const layer = body.layer === 'layer1' || body.layer === 'payload' ? body.layer : 'payload';
     const origin = getRequestOrigin(req);
 
     if (layer === 'layer1') {
@@ -965,26 +930,6 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (layer === 'layer2') {
-      const { nonce, expiresAtMs, signature } = createBootstrapNonce(script.id);
-      const preview = buildLayer2ObfuscatedBootstrap({
-        origin,
-        scriptId: script.id,
-        scriptName: script.name,
-        requireAuth: script.requireAuth,
-        nonce,
-        expiresAtMs,
-        signature,
-      });
-      res.json({
-        layer: 'layer2',
-        httpStatus: 200,
-        contentType: 'text/plain; charset=utf-8',
-        preview,
-      });
-      return;
-    }
-
     let keyLabel = 'Public Access';
     if (script.requireAuth) {
       const providedKey = typeof body.scriptKey === 'string' ? body.scriptKey : undefined;
@@ -992,7 +937,7 @@ async function startServer(): Promise<void> {
       const authCheck = verifyLuaAuthKey(providedKey, script.id, hwid);
       if (!authCheck.valid) {
         res.json({
-          layer: 'layer3',
+          layer: 'payload',
           httpStatus: 403,
           contentType: 'text/plain; charset=utf-8',
           preview: `-- [403_PROTECTED_LOADER]\nreturn (function() return error("[Keystone Auth] ${authCheck.reason}", 0) end)()`,
@@ -1006,7 +951,7 @@ async function startServer(): Promise<void> {
     const source = getScriptSource(script.id);
     if (source === null) {
       res.status(404).json({
-        layer: 'layer3',
+        layer: 'payload',
         httpStatus: 404,
         preview: '-- [404] Script payload missing',
         error: 'Script payload missing',
@@ -1014,14 +959,15 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const preview = buildLayer3LoaderWrapper({
+    const preview = await buildFullObfuscatedScriptForEngine({
       scriptId: script.id,
       scriptName: script.name,
       source,
       keyLabel,
+      engine: script.obfuscatorEngine,
     });
     res.json({
-      layer: 'layer3',
+      layer: 'payload',
       httpStatus: 200,
       contentType: 'text/plain; charset=utf-8',
       preview,
@@ -1030,10 +976,12 @@ async function startServer(): Promise<void> {
 
   // =========================================================================
   // REAL PUBLIC & PROTECTED LUA LOADER ENDPOINTS
+  // Protected Link = 403 Endpoint = Full Obfuscated Script
   // =========================================================================
 
-  // Layer 1 (Browser -> 403 Infinite Trap) & Layer 2 (Lua Client -> Obfuscated Bootstrap)
-  app.get('/loader/V1/public/:fileParam', (req, res) => {
+  // Browser -> 403 Unauthorized Endpoint HTML
+  // Lua Client -> Direct Full Obfuscated Script (or Auth Bridge when script_key is required and not yet sent)
+  app.get('/loader/V1/public/:fileParam', async (req, res) => {
     const rawParam = req.params.fileParam || '';
     if (!rawParam.endsWith('.lua')) {
       res.status(404).type('text/plain').send('-- [404] Endpoint requires .lua extension');
@@ -1068,7 +1016,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Layer 1: Browser or protected_loop -> 403 Unauthorized Endpoint HTML Page
+    // Browser or protected_loop -> 403 Unauthorized Endpoint HTML Page
     if (isBrowserRequest(req)) {
       incrementScriptCounter(script.id, 'blockedCount');
       appendAccessLog({
@@ -1096,36 +1044,86 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Layer 2: Non-browser Lua fetch -> Serve Obfuscated Bootstrap (never raw script!)
-    const { nonce, expiresAtMs, signature } = createBootstrapNonce(script.id);
-    const bootstrapLua = buildLayer2ObfuscatedBootstrap({
-      origin,
+    const providedKey =
+      (req.headers['x-script-key'] as string | undefined) ||
+      (typeof req.query.key === 'string' ? req.query.key : undefined);
+    const hwid =
+      (req.headers['x-lua-hwid'] as string | undefined) ||
+      (typeof req.query.hwid === 'string' ? req.query.hwid : undefined);
+
+    let keyLabel = 'Public Access';
+    if (script.requireAuth) {
+      // Standard Roblox loadstring runs `script_key = "..."\nloadstring(game:HttpGet(url))()`
+      // without key in query/headers yet -> return compact obfuscated auth-key forwarder to /protected/:id.lua
+      if (!providedKey) {
+        const authBridgeLua = await buildProtectedAuthBridgeForEngine({
+          origin,
+          scriptId: script.id,
+          engine: script.obfuscatorEngine,
+        });
+        res
+          .status(200)
+          .setHeader('Cache-Control', 'no-store')
+          .type('text/plain; charset=utf-8')
+          .send(authBridgeLua);
+        return;
+      }
+
+      const authCheck = verifyLuaAuthKey(providedKey, script.id, hwid);
+      if (!authCheck.valid) {
+        incrementScriptCounter(script.id, 'blockedCount');
+        appendAccessLog({
+          scriptId: script.id,
+          layer: 'auth_denied',
+          clientType: String(req.headers['user-agent'] || 'Lua Client').slice(0, 60),
+          outcome: `Key rejected: ${authCheck.reason}`,
+        });
+        res
+          .status(403)
+          .type('text/plain; charset=utf-8')
+          .send(
+            `-- [403_PROTECTED_LOADER]\nreturn (function() return error("[Keystone Auth] ${authCheck.reason}", 0) end)()`
+          );
+        return;
+      }
+      keyLabel = authCheck.keyRecord?.label || 'Verified Key';
+    }
+
+    const source = getScriptSource(script.id);
+    if (source === null) {
+      res.status(404).type('text/plain').send('-- [404] Script payload missing');
+      return;
+    }
+
+    const fullObfuscatedScript = await buildFullObfuscatedScriptForEngine({
       scriptId: script.id,
       scriptName: script.name,
-      requireAuth: script.requireAuth,
-      nonce,
-      expiresAtMs,
-      signature,
+      source,
+      keyLabel,
+      engine: script.obfuscatorEngine,
     });
 
+    incrementScriptCounter(script.id, 'execCount');
     appendAccessLog({
       scriptId: script.id,
-      layer: 'layer2_bootstrap',
+      layer: 'protected_payload',
       clientType: String(req.headers['user-agent'] || 'Lua Client').slice(0, 60),
-      outcome: 'Layer 2 Obfuscated Bootstrap issued',
+      outcome: `Full Obfuscated Script delivered (${keyLabel}, ${
+        script.obfuscatorEngine === 'catph' ? 'Catph' : 'AZT'
+      })`,
     });
 
     res
       .status(200)
       .setHeader('Cache-Control', 'no-store')
       .type('text/plain; charset=utf-8')
-      .send(bootstrapLua);
+      .send(fullObfuscatedScript);
   });
 
   // Protected Loader Endpoint:
-  // - If accessed from browser or ?trap=1 or without valid Layer 2 handshake -> loops infinitely back to 403 public page!
-  // - If accessed with valid Layer 2 handshake + valid script_key -> serves Layer 3 (Loader Wrapper + Obfuscated Main Script)
-  app.get('/loader/V1/protected/:fileParam', (req, res) => {
+  // - Browser or ?trap=1 -> loops back to 403 Unauthorized Endpoint page
+  // - Non-browser Lua -> verifies script_key (when requireAuth is true) and directly serves the Full Obfuscated Script
+  app.get('/loader/V1/protected/:fileParam', async (req, res) => {
     const rawParam = req.params.fileParam || '';
     const scriptId = rawParam.endsWith('.lua') ? rawParam.slice(0, -4) : rawParam;
     if (!SCRIPT_ID_REGEX.test(scriptId)) {
@@ -1166,42 +1164,6 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Must complete Layer 2 Obfuscated Bootstrap handshake
-    const stage = typeof req.query.stage === 'string' ? req.query.stage : '';
-    const nonce = typeof req.query.nonce === 'string' ? req.query.nonce : undefined;
-    const exp = typeof req.query.exp === 'string' ? req.query.exp : undefined;
-    const sig = typeof req.query.sig === 'string' ? req.query.sig : undefined;
-
-    if (stage !== 'wrapper') {
-      incrementScriptCounter(script.id, 'blockedCount');
-      res
-        .status(403)
-        .type('text/plain; charset=utf-8')
-        .send(
-          `-- [403_PROTECTED_LOADER]\nreturn (function() return error("[403] Direct protected loader access denied. Run public loadstring.", 0) end)()`
-        );
-      return;
-    }
-
-    const nonceCheck = verifyAndConsumeBootstrapNonce(script.id, nonce, exp, sig);
-    if (!nonceCheck.ok) {
-      incrementScriptCounter(script.id, 'blockedCount');
-      appendAccessLog({
-        scriptId: script.id,
-        layer: 'auth_denied',
-        clientType: String(req.headers['user-agent'] || 'Lua Client').slice(0, 60),
-        outcome: `Bootstrap handshake rejected: ${nonceCheck.reason}`,
-      });
-      res
-        .status(403)
-        .type('text/plain; charset=utf-8')
-        .send(
-          `-- [403_PROTECTED_LOADER]\nreturn (function() return error("[403] ${nonceCheck.reason}", 0) end)()`
-        );
-      return;
-    }
-
-    // Verify Lua Auth Key if requireAuth is enabled
     let keyLabel = 'Public Access';
     if (script.requireAuth) {
       const providedKey =
@@ -1237,27 +1199,29 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Layer 3: Loader Wrapper + Obfuscated Main Script
-    const finalPayload = buildLayer3LoaderWrapper({
+    const fullObfuscatedScript = await buildFullObfuscatedScriptForEngine({
       scriptId: script.id,
       scriptName: script.name,
       source,
       keyLabel,
+      engine: script.obfuscatorEngine,
     });
 
     incrementScriptCounter(script.id, 'execCount');
     appendAccessLog({
       scriptId: script.id,
-      layer: 'layer3_wrapper',
+      layer: 'protected_payload',
       clientType: String(req.headers['user-agent'] || 'Lua Client').slice(0, 60),
-      outcome: `Layer 3 Loader Wrapper + Obfuscated Main Script served (${keyLabel})`,
+      outcome: `Full Obfuscated Script delivered (${keyLabel}, ${
+        script.obfuscatorEngine === 'catph' ? 'Catph' : 'AZT'
+      })`,
     });
 
     res
       .status(200)
       .setHeader('Cache-Control', 'no-store')
       .type('text/plain; charset=utf-8')
-      .send(finalPayload);
+      .send(fullObfuscatedScript);
   });
 
   // Ensure unmatched /api/* and Express errors ALWAYS return JSON (never Vite/Express HTML)

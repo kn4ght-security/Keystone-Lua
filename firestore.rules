@@ -58,8 +58,8 @@ service cloud.firestore {
           'sourceCode', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'uid', 'name', 'description', 'requireAuth', 'sizeBytes',
-          'sourceType', 'originalFilename', 'sha256', 'hasInlineSource',
+          'id', 'uid', 'name', 'description', 'requireAuth', 'obfuscatorEngine',
+          'sizeBytes', 'sourceType', 'originalFilename', 'sha256', 'hasInlineSource',
           'sourceCode', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
         ]) &&
         isValidScriptId(data.id) && data.id == scriptId &&
@@ -67,6 +67,7 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.description is string && data.description.size() <= 1000 &&
         data.requireAuth is bool &&
+        (!('obfuscatorEngine' in data) || (data.obfuscatorEngine is string && data.obfuscatorEngine in ['azt', 'catph'])) &&
         data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 41943040 &&
         data.sourceType is string && data.sourceType in ['pasted', 'uploaded'] &&
         data.originalFilename is string && data.originalFilename.size() <= 120 &&
@@ -175,7 +176,7 @@ service cloud.firestore {
           incoming().createdAtIso == existing().createdAtIso &&
           incoming().sha256 == existing().sha256 &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['requireAuth', 'updatedAtIso', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['requireAuth', 'obfuscatorEngine', 'updatedAtIso', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidScriptId(scriptId) && isOwner(userId);
       }

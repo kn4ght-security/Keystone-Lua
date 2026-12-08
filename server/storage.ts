@@ -2,11 +2,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
+export type HostedObfuscatorEngine = 'azt' | 'catph';
+
 export interface ScriptRecord {
   id: string;
   name: string;
   description: string;
   requireAuth: boolean;
+  obfuscatorEngine: HostedObfuscatorEngine;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
@@ -33,7 +36,7 @@ export interface AuthKeyRecord {
 export interface AccessLogEntry {
   id: string;
   scriptId: string;
-  layer: 'layer1_403' | 'layer2_bootstrap' | 'layer3_wrapper' | 'auth_denied';
+  layer: 'layer1_403' | 'protected_payload' | 'auth_denied';
   clientType: string;
   outcome: string;
   timestamp: string;
@@ -100,7 +103,10 @@ export function resolveScriptFilePath(scriptId: string): string {
 }
 
 export function listScripts(): ScriptRecord[] {
-  return readJsonFile<ScriptRecord[]>(SCRIPTS_META_PATH, []);
+  return readJsonFile<ScriptRecord[]>(SCRIPTS_META_PATH, []).map((item) => ({
+    ...item,
+    obfuscatorEngine: item.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
+  }));
 }
 
 export function getScriptById(scriptId: string): ScriptRecord | undefined {
@@ -123,6 +129,7 @@ export function createScriptRecord(input: {
   description: string;
   codeBuffer: Buffer;
   requireAuth: boolean;
+  obfuscatorEngine?: HostedObfuscatorEngine;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
 }): ScriptRecord {
@@ -150,6 +157,7 @@ export function createScriptRecord(input: {
     name: input.name,
     description: input.description,
     requireAuth: input.requireAuth,
+    obfuscatorEngine: input.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
     sizeBytes: input.codeBuffer.byteLength,
     sourceType: input.sourceType,
     originalFilename: input.originalFilename,
@@ -172,6 +180,25 @@ export function updateScriptAuthMode(scriptId: string, requireAuth: boolean): Sc
   scripts[idx] = {
     ...scripts[idx],
     requireAuth,
+    updatedAt: new Date().toISOString(),
+  };
+  writeJsonFile(SCRIPTS_META_PATH, scripts);
+  return scripts[idx];
+}
+
+export function updateScriptSettings(
+  scriptId: string,
+  updates: { requireAuth?: boolean; obfuscatorEngine?: HostedObfuscatorEngine }
+): ScriptRecord | null {
+  const scripts = listScripts();
+  const idx = scripts.findIndex((s) => s.id === scriptId);
+  if (idx === -1) return null;
+  scripts[idx] = {
+    ...scripts[idx],
+    ...(typeof updates.requireAuth === 'boolean' ? { requireAuth: updates.requireAuth } : {}),
+    ...(updates.obfuscatorEngine === 'azt' || updates.obfuscatorEngine === 'catph'
+      ? { obfuscatorEngine: updates.obfuscatorEngine }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
   writeJsonFile(SCRIPTS_META_PATH, scripts);
@@ -216,6 +243,7 @@ export function restoreScriptRecord(input: {
   name: string;
   description: string;
   requireAuth: boolean;
+  obfuscatorEngine?: HostedObfuscatorEngine;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
@@ -249,6 +277,7 @@ export function restoreScriptRecord(input: {
     name: input.name.slice(0, 100),
     description: input.description.slice(0, 1000),
     requireAuth: Boolean(input.requireAuth),
+    obfuscatorEngine: input.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
     sizeBytes: codeBuffer.byteLength,
     sourceType: input.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
     originalFilename: input.originalFilename ? input.originalFilename.slice(0, 120) : null,

@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 import { AZTObfuscator } from './azt/index.ts';
+import { MAX_CATPH_AST_BYTES, runCatphObfuscate } from './catphRunner.ts';
+import type { HostedObfuscatorEngine } from './storage.ts';
 
 const MAX_AZT_AST_BYTES = 2 * 1024 * 1024; // 2 MB threshold for full AST/IR VM compilation
 
@@ -94,11 +96,13 @@ function buildStreamingFallbackWrapper(params: {
   const vRun = randomLuaIdent();
   const vEnv = randomLuaIdent();
   const vGuard = randomLuaIdent();
+  const vArgs = randomLuaIdent();
 
   const headerLine = params.watermarkComment ?? '-- protected by keystone Lua';
 
   return `${headerLine}
-return (function()
+return (function(...)
+  local ${vArgs} = { n = select("#", ...), ... }
   local function ${vGuard}()
     if type(loadstring) ~= "function" and type(load) ~= "function" then
       return error("[403] Environment check failed", 0)
@@ -167,6 +171,7 @@ return (function()
   end
 
   local ${vOut} = ${vDec}(${vBlob})
+  ${vBlob} = ""
   if #${vOut} == 0 then
     return error("[403] Empty payload", 0)
   end
@@ -174,48 +179,36 @@ return (function()
   local ${vEnv} = setmetatable({}, { __index = (getfenv and getfenv(0)) or _ENV })
   local ${vRun} = loadstring or load
   local fn, err = ${vRun}(${vOut}, "@chunk")
+  ${vOut} = ""
   if not fn then
     return error("[0x1] Compilation error: " .. tostring(err), 0)
   end
   if setfenv then
     pcall(setfenv, fn, ${vEnv})
   end
-  local ok, result = xpcall(fn, function(e) return tostring(e) end)
+  local ok, result
+  if type(${vArgs}) == "table" and (${vArgs}.n or 0) > 0 then
+    local unp = table.unpack or unpack
+    ok, result = xpcall(fn, function(e) return tostring(e) end, unp(${vArgs}, 1, ${vArgs}.n))
+  else
+    ok, result = xpcall(fn, function(e) return tostring(e) end)
+  end
   if not ok then
     return error("[0x2] Execution fault: " .. tostring(result), 0)
   end
   return result
-end)()`;
+end)(...)`;
 }
 
-export function buildLayer2ObfuscatedBootstrap(params: {
+function buildProtectedAuthBridgeLuaSource(params: {
   origin: string;
   scriptId: string;
-  scriptName: string;
-  requireAuth: boolean;
-  nonce: string;
-  expiresAtMs: number;
-  signature: string;
 }): string {
   const cleanOrigin = params.origin.replace(/\/+$/, '');
-  const protectedUrl = `${cleanOrigin}/loader/V1/protected/${params.scriptId}.lua?stage=wrapper&nonce=${encodeURIComponent(
-    params.nonce
-  )}&exp=${params.expiresAtMs}&sig=${encodeURIComponent(params.signature)}`;
+  const protectedUrl = `${cleanOrigin}/loader/V1/protected/${params.scriptId}.lua`;
   const trapLoopUrl = `${cleanOrigin}/loader/V1/protected/${params.scriptId}.lua?trap=1`;
 
-  // Clean Luau bootstrap script compiled through Azt-Obfuscator's AST -> Polymorphic IR -> RC4/LPH& VM
-  const authCheckBlock = params.requireAuth
-    ? `
-if keyVal == "" then
-  if warn then
-    warn("[Auth] Missing script_key. Set script_key before loadstring.")
-  end
-  return triggerProtectedTrap()
-end
-`
-    : '';
-
-  const bootstrapSource = `
+  return `
 local protectedEndpoint = ${JSON.stringify(protectedUrl)}
 local trapEndpoint = ${JSON.stringify(trapLoopUrl)}
 local execFn = (getgenv and pcall(getgenv) and getgenv().loadstring) or loadstring or load
@@ -276,7 +269,11 @@ if keyVal == "" and getfenv then
     end
   end
 end
-${authCheckBlock}
+
+if keyVal == "" then
+  return triggerProtectedTrap("[Auth] Missing script_key. Set script_key before loadstring.")
+end
+
 local clientHwid = "UNKNOWN-CLIENT"
 pcall(function()
   if gethwid then
@@ -289,7 +286,7 @@ pcall(function()
   end
 end)
 
-local fullUrl = protectedEndpoint .. "&key=" .. urlEncode(keyVal) .. "&hwid=" .. urlEncode(clientHwid)
+local fullUrl = protectedEndpoint .. "?key=" .. urlEncode(keyVal) .. "&hwid=" .. urlEncode(clientHwid)
 local reqFn = request or http_request or (http and http.request) or (syn and syn.request)
 local payloadBody = nil
 local rejectedByServer = false
@@ -334,28 +331,82 @@ if not payloadBody then
 end
 
 local okCompile, compiledFn, compileErr = pcall(execFn, payloadBody)
+payloadBody = nil
 if not okCompile or type(compiledFn) ~= "function" then
   return triggerProtectedTrap("[0x1] Compilation error: " .. tostring(compileErr or compiledFn))
 end
-return compiledFn()
+return compiledFn(...)
 `;
+}
 
-  const aztResult = AZTObfuscator.obfuscate(bootstrapSource, {
+export async function buildProtectedAuthBridgeForEngine(params: {
+  origin: string;
+  scriptId: string;
+  engine?: HostedObfuscatorEngine;
+}): Promise<string> {
+  const bridgeSource = buildProtectedAuthBridgeLuaSource(params);
+  if (params.engine === 'catph') {
+    try {
+      const catphRes = await runCatphObfuscate({
+        source: bridgeSource,
+        seed: randomSeed32(),
+        enableAntiTamper: true,
+        enableAntiHook: true,
+        enableAntiDump: true,
+      });
+      return catphRes.code;
+    } catch {
+      // Fall back to AZT VM if WASM Lua compiler encounters an unexpected error
+    }
+  }
+
+  const aztResult = AZTObfuscator.obfuscate(bridgeSource, {
     seed: randomSeed32(),
     enableAntiTamper: true,
-    enableAntiHook: false,
-    enableAntiDump: false,
+    enableAntiHook: true,
+    enableAntiDump: true,
   });
-
   return aztResult.code;
 }
 
-export function buildLayer3LoaderWrapper(params: {
+export async function buildFullObfuscatedScriptForEngine(params: {
   scriptId: string;
   scriptName: string;
   source: string;
   keyLabel?: string;
-}): string {
+  engine?: HostedObfuscatorEngine;
+}): Promise<string> {
+  if (params.engine === 'catph') {
+    if (Buffer.byteLength(params.source, 'utf8') <= MAX_CATPH_AST_BYTES) {
+      try {
+        const catphResult = await runCatphObfuscate({
+          source: params.source,
+          seed: randomSeed32(),
+          enableAntiTamper: true,
+          enableAntiHook: true,
+          enableAntiDump: true,
+        });
+        return catphResult.code;
+      } catch {
+        return buildStreamingFallbackWrapper({
+          scriptId: params.scriptId,
+          scriptName: params.scriptName,
+          source: params.source,
+          keyLabel: params.keyLabel,
+          reasonNote: 'Streaming Fallback Payload for Extended Syntax',
+        });
+      }
+    }
+
+    return buildStreamingFallbackWrapper({
+      scriptId: params.scriptId,
+      scriptName: params.scriptName,
+      source: params.source,
+      keyLabel: params.keyLabel,
+      reasonNote: 'Large Payload Streaming Output (>1.5 MB)',
+    });
+  }
+
   if (Buffer.byteLength(params.source, 'utf8') <= MAX_AZT_AST_BYTES) {
     try {
       const aztResult = AZTObfuscator.obfuscate(params.source, {
@@ -364,41 +415,14 @@ export function buildLayer3LoaderWrapper(params: {
         enableAntiHook: true,
         enableAntiDump: true,
       });
-
-      const vRun = randomLuaIdent();
-      const vGuard = randomLuaIdent();
-      const vOk = randomLuaIdent();
-      const vRes = randomLuaIdent();
-      const innerAztCode = aztResult.code.replace(/^-- protected by keystone Lua\r?\n/, '');
-
-      return `-- protected by keystone Lua
-return (function(...)
-  local function ${vGuard}()
-    if type(pcall) ~= "function" or type(setmetatable) ~= "function" then
-      return error("[403] Environment check failed", 0)
-    end
-  end
-  ${vGuard}()
-
-  local function ${vRun}(...)
-${innerAztCode}
-  end
-
-  local ${vOk}, ${vRes} = xpcall(${vRun}, function(err)
-    return "[0x2] Execution fault: " .. tostring(err)
-  end, ...)
-  if not ${vOk} then
-    return error(${vRes}, 0)
-  end
-  return ${vRes}
-end)(...)`;
+      return aztResult.code;
     } catch {
       return buildStreamingFallbackWrapper({
         scriptId: params.scriptId,
         scriptName: params.scriptName,
         source: params.source,
         keyLabel: params.keyLabel,
-        reasonNote: 'Streaming Fallback Wrapper for Extended Syntax',
+        reasonNote: 'Streaming Fallback Payload for Extended Syntax',
       });
     }
   }
@@ -408,11 +432,11 @@ end)(...)`;
     scriptName: params.scriptName,
     source: params.source,
     keyLabel: params.keyLabel,
-    reasonNote: 'Large Payload Streaming Wrapper (>2 MB)',
+    reasonNote: 'Large Payload Streaming Output (>2 MB)',
   });
 }
 
-export type StandaloneObfuscatorEngine = 'azt' | 'azt_wrapper' | 'streaming';
+export type StandaloneObfuscatorEngine = 'catph' | 'azt' | 'streaming';
 
 export interface StandaloneObfuscateResult {
   engine: StandaloneObfuscatorEngine;
@@ -430,17 +454,100 @@ export interface StandaloneObfuscateResult {
   };
 }
 
-export function obfuscateLuaStandalone(params: {
+export async function obfuscateLuaStandaloneAsync(params: {
   source: string;
   engine?: StandaloneObfuscatorEngine;
   seed?: number;
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
-}): StandaloneObfuscateResult {
+}): Promise<StandaloneObfuscateResult> {
   const startMs = Date.now();
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
-  const requestedEngine: StandaloneObfuscatorEngine = params.engine || 'azt';
+  const requestedEngine: StandaloneObfuscatorEngine = params.engine || 'catph';
+  const seedValue =
+    typeof params.seed === 'number' && Number.isFinite(params.seed) && params.seed !== 0
+      ? (params.seed >>> 0)
+      : randomSeed32();
+  const enableAntiTamper = params.enableAntiTamper ?? true;
+  const enableAntiHook = params.enableAntiHook ?? true;
+  const enableAntiDump = params.enableAntiDump ?? true;
+
+  if (requestedEngine === 'catph') {
+    if (inputBytes > MAX_CATPH_AST_BYTES) {
+      const wrapped = buildStreamingFallbackWrapper({
+        scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
+        scriptName: 'Obfuscated Script',
+        source: params.source,
+        reasonNote: 'Large Payload Streaming Wrapper (>1.5 MB)',
+        watermarkComment: '-- protected by keystone Lua',
+      });
+      return {
+        engine: 'streaming',
+        engineLabel: 'Streaming XOR + Shuffled Base64',
+        code: wrapped,
+        elapsedMs: Math.max(1, Date.now() - startMs),
+        inputBytes,
+        outputBytes: Buffer.byteLength(wrapped, 'utf8'),
+        stats: {
+          tokenCount: 0,
+          statementCount: 0,
+          constantPoolSize: 0,
+          irInstructionCount: 0,
+          payloadLength: inputBytes,
+        },
+      };
+    }
+
+    const catphRes = await runCatphObfuscate({
+      source: params.source,
+      seed: seedValue,
+      enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+    });
+    return {
+      engine: 'catph',
+      engineLabel: 'Catph Obfuscator (CustomVM + StringXOR)',
+      code: catphRes.code,
+      elapsedMs: Math.max(1, Date.now() - startMs),
+      inputBytes,
+      outputBytes: catphRes.outputBytes,
+      stats: {
+        tokenCount: 0,
+        statementCount: 0,
+        constantPoolSize: 0,
+        irInstructionCount: 0,
+        payloadLength: inputBytes,
+      },
+    };
+  }
+
+  return obfuscateLuaStandaloneSync({
+    source: params.source,
+    engine: requestedEngine,
+    seed: seedValue,
+    enableAntiTamper,
+    enableAntiHook,
+    enableAntiDump,
+    inputBytes,
+    startMs,
+  });
+}
+
+function obfuscateLuaStandaloneSync(params: {
+  source: string;
+  engine: 'azt' | 'streaming';
+  seed: number;
+  enableAntiTamper: boolean;
+  enableAntiHook: boolean;
+  enableAntiDump: boolean;
+  inputBytes: number;
+  startMs: number;
+}): StandaloneObfuscateResult {
+  const { inputBytes, startMs, seed: seedValue, enableAntiTamper, enableAntiHook, enableAntiDump } =
+    params;
+  const requestedEngine = params.engine;
 
   if (requestedEngine === 'streaming' || inputBytes > MAX_AZT_AST_BYTES) {
     const wrapped = buildStreamingFallbackWrapper({
@@ -470,63 +577,12 @@ export function obfuscateLuaStandalone(params: {
     };
   }
 
-  const seedValue =
-    typeof params.seed === 'number' && Number.isFinite(params.seed) && params.seed !== 0
-      ? (params.seed >>> 0)
-      : randomSeed32();
-
   const aztResult = AZTObfuscator.obfuscate(params.source, {
     seed: seedValue,
-    enableAntiTamper: params.enableAntiTamper ?? true,
-    enableAntiHook: params.enableAntiHook ?? true,
-    enableAntiDump: params.enableAntiDump ?? true,
+    enableAntiTamper,
+    enableAntiHook,
+    enableAntiDump,
   });
-
-  if (requestedEngine === 'azt_wrapper') {
-    const vRun = randomLuaIdent();
-    const vGuard = randomLuaIdent();
-    const vOk = randomLuaIdent();
-    const vRes = randomLuaIdent();
-    const innerAztCode = aztResult.code.replace(/^-- protected by keystone Lua\r?\n/, '');
-
-    const wrappedCode = `-- protected by keystone Lua
-return (function(...)
-  local function ${vGuard}()
-    if type(pcall) ~= "function" or type(setmetatable) ~= "function" then
-      return error("[403] Environment check failed", 0)
-    end
-  end
-  ${vGuard}()
-
-  local function ${vRun}(...)
-${innerAztCode}
-  end
-
-  local ${vOk}, ${vRes} = xpcall(${vRun}, function(err)
-    return "[0x2] Execution fault: " .. tostring(err)
-  end, ...)
-  if not ${vOk} then
-    return error(${vRes}, 0)
-  end
-  return ${vRes}
-end)(...)`;
-
-    return {
-      engine: 'azt_wrapper',
-      engineLabel: 'AZT Obfuscator + Loader Wrapper',
-      code: wrappedCode,
-      elapsedMs: Math.round(aztResult.elapsedMs * 100) / 100,
-      inputBytes,
-      outputBytes: Buffer.byteLength(wrappedCode, 'utf8'),
-      stats: {
-        tokenCount: aztResult.stats.tokenCount,
-        statementCount: aztResult.stats.statementCount,
-        constantPoolSize: aztResult.stats.constantPoolSize,
-        irInstructionCount: aztResult.stats.irInstructionCount,
-        payloadLength: aztResult.stats.payloadLength,
-      },
-    };
-  }
 
   return {
     engine: 'azt',
