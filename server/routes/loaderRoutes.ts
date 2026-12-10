@@ -24,6 +24,7 @@ function formatEngineLabel(engine: HostedObfuscatorEngine): string {
   if (engine === 'mercury') return 'Mercury';
   if (engine === 'catph') return 'Catph';
   if (engine === 'oxyfuscator') return 'Oxyfuscator';
+  if (engine === 'cirus') return 'Cirus Obfuscator';
   return 'AZT';
 }
 

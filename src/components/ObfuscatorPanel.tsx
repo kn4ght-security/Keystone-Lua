@@ -14,6 +14,7 @@ import {
   obfuscateLuaCode,
 } from '../api';
 import type {
+  CirusTier,
   MercuryPreset,
   MercuryTarget,
   ObfuscateResult,
@@ -52,6 +53,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
   const [mercuryPreset, setMercuryPreset] = useState<MercuryPreset>('maximum');
   const [mercuryTarget, setMercuryTarget] = useState<MercuryTarget>('roblox');
   const [oxyPreset, setOxyPreset] = useState<OxyPreset>('maximum');
+  const [cirusTier, setCirusTier] = useState<CirusTier>('tiger');
   const [sourceCode, setSourceCode] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -133,7 +135,9 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               ? mercuryPreset
               : engine === 'oxyfuscator'
                 ? oxyPreset
-                : undefined,
+                : engine === 'cirus'
+                  ? cirusTier
+                  : undefined,
           target: engine === 'mercury' ? mercuryTarget : undefined,
         },
         (percent, stage) => {
@@ -225,7 +229,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <div>
             <h2 className="text-xl font-semibold text-slate-100">Lua Obfuscator</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Upload up to 40 MB or paste Lua source to compile with Catph, AZT Obfuscator, Mercury, or Oxyfuscator.
+              Upload up to 40 MB or paste Lua source to compile with Catph, AZT Obfuscator, Mercury, Oxyfuscator, or Cirus Obfuscator.
             </p>
           </div>
 
@@ -352,6 +356,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               <option value="azt">AZT Obfuscator</option>
               <option value="mercury">Mercury</option>
               <option value="oxyfuscator">Oxyfuscator</option>
+              <option value="cirus">Cirus Obfuscator</option>
             </select>
           </div>
 
@@ -392,6 +397,25 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 <option value="swear">Swear (Confused IDs + Guard)</option>
                 <option value="balanced">Balanced (Encrypt + Rename)</option>
                 <option value="minimum">Minimum (Light Rename)</option>
+              </select>
+            </div>
+          ) : engine === 'cirus' ? (
+            <div>
+              <label
+                htmlFor="obf-cirus-tier"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Cirus Tier
+              </label>
+              <select
+                id="obf-cirus-tier"
+                value={cirusTier}
+                onChange={(e) => setCirusTier(e.target.value as CirusTier)}
+                className="w-full px-3 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="tiger">Tiger (Heavy · 60-State SM)</option>
+                <option value="fox">Fox (Balanced · 44-State SM)</option>
+                <option value="cat">Cat (Compact · 28-State SM)</option>
               </select>
             </div>
           ) : (
@@ -459,6 +483,51 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               />
               <span>Anti-Tamper Guard</span>
             </label>
+          </div>
+        ) : engine === 'cirus' ? (
+          <div className="space-y-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
+            <div>
+              <label htmlFor="obf-cirus-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
+                Custom Seed (Optional)
+              </label>
+              <input
+                id="obf-cirus-seed"
+                type="text"
+                value={seedInput}
+                onChange={(e) => setSeedInput(e.target.value)}
+                placeholder="Auto random seed"
+                className="w-full px-3 py-2 text-xs font-mono bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiTamper}
+                  onChange={(e) => setEnableAntiTamper(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Tamper</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiHook}
+                  onChange={(e) => setEnableAntiHook(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Hook</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiDump}
+                  onChange={(e) => setEnableAntiDump(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Dump</span>
+              </label>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
@@ -544,24 +613,28 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 ? activePayloadBytes > 450 * 1024
                   ? 'Payloads over 450 KB use High-Speed Native Buffer Streaming.'
                   : `Mercury Cloud Luau Obfuscator (${mercuryPreset}, ${mercuryTarget} target · max 450 KB).`
-                : engine === 'oxyfuscator'
-                  ? (oxyPreset === 'maximum' || oxyPreset === 'swear') &&
-                    activePayloadBytes > 350 * 1024
-                    ? 'Payloads over 350 KB use High-Speed Native Buffer Streaming.'
-                    : oxyPreset === 'minimum' || oxyPreset === 'balanced'
-                      ? activePayloadBytes > 2 * 1024 * 1024
-                        ? 'Payloads over 2 MB use High-Speed Native Buffer Streaming.'
-                        : `Oxyfuscator (${oxyPreset} preset · up to 2 MB).`
-                      : `Oxyfuscator (${oxyPreset} preset · LZ + Base85 + Guard up to 350 KB).`
-                  : engine === 'catph'
-                    ? activePayloadBytes > 250_000
-                      ? 'Payloads over 250 KB use High-Speed Native Buffer Streaming.'
-                      : activePayloadBytes > 16_000
-                        ? 'Catph Fast VM Profile (16 KB – 250 KB, lag-free runtime).'
-                        : 'Catph CustomVM + StringXOR + ConstantArray (up to 16 KB).'
-                    : activePayloadBytes > 350 * 1024
+                : engine === 'cirus'
+                  ? activePayloadBytes > 1024 * 1024
+                    ? 'Payloads over 1 MB use High-Speed Native Buffer Streaming.'
+                    : `Cirus Obfuscator (${cirusTier} tier · Luau Buffer + State-Machine · up to 1 MB).`
+                  : engine === 'oxyfuscator'
+                    ? (oxyPreset === 'maximum' || oxyPreset === 'swear') &&
+                      activePayloadBytes > 350 * 1024
                       ? 'Payloads over 350 KB use High-Speed Native Buffer Streaming.'
-                      : 'AZT Obfuscator 512-bit RC4 VM + Anti-Tamper (up to 350 KB).'}
+                      : oxyPreset === 'minimum' || oxyPreset === 'balanced'
+                        ? activePayloadBytes > 2 * 1024 * 1024
+                          ? 'Payloads over 2 MB use High-Speed Native Buffer Streaming.'
+                          : `Oxyfuscator (${oxyPreset} preset · up to 2 MB).`
+                        : `Oxyfuscator (${oxyPreset} preset · LZ + Base85 + Guard up to 350 KB).`
+                    : engine === 'catph'
+                      ? activePayloadBytes > 250_000
+                        ? 'Payloads over 250 KB use High-Speed Native Buffer Streaming.'
+                        : activePayloadBytes > 16_000
+                          ? 'Catph Fast VM Profile (16 KB – 250 KB, lag-free runtime).'
+                          : 'Catph CustomVM + StringXOR + ConstantArray (up to 16 KB).'
+                      : activePayloadBytes > 350 * 1024
+                        ? 'Payloads over 350 KB use High-Speed Native Buffer Streaming.'
+                        : 'AZT Obfuscator 512-bit RC4 VM + Anti-Tamper (up to 350 KB).'}
           </span>
           <button
             type="submit"
@@ -586,9 +659,11 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                       ? 'Mercury'
                       : engine === 'oxyfuscator'
                         ? 'Oxyfuscator'
-                        : engine === 'catph'
-                          ? 'Catph'
-                          : 'AZT Obfuscator'
+                        : engine === 'cirus'
+                          ? 'Cirus Obfuscator'
+                          : engine === 'catph'
+                            ? 'Catph'
+                            : 'AZT Obfuscator'
                   }`}
             </p>
           </div>

@@ -389,7 +389,8 @@ export async function saveScriptToFirestore(
     obfuscatorEngine:
       script.obfuscatorEngine === 'catph' ||
       script.obfuscatorEngine === 'mercury' ||
-      script.obfuscatorEngine === 'oxyfuscator'
+      script.obfuscatorEngine === 'oxyfuscator' ||
+      script.obfuscatorEngine === 'cirus'
         ? script.obfuscatorEngine
         : 'azt',
     sizeBytes: Math.max(1, Math.min(41_943_040, Math.floor(script.sizeBytes || 1))),

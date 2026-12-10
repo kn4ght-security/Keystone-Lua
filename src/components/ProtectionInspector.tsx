@@ -168,9 +168,11 @@ export function ProtectionInspector({
                   ? 'Mercury'
                   : activeScript.obfuscatorEngine === 'oxyfuscator'
                     ? 'Oxyfuscator'
-                    : activeScript.obfuscatorEngine === 'catph'
-                      ? 'Catph'
-                      : 'AZT Obfuscator'}
+                    : activeScript.obfuscatorEngine === 'cirus'
+                      ? 'Cirus Obfuscator'
+                      : activeScript.obfuscatorEngine === 'catph'
+                        ? 'Catph'
+                        : 'AZT Obfuscator'}
                 )
               </h3>
               <p className="text-xs text-slate-400 mt-1">
@@ -178,9 +180,11 @@ export function ProtectionInspector({
                   ? 'Protected link serves the full script compiled directly via the Mercury Obfuscator API (maximum preset, Roblox target).'
                   : activeScript.obfuscatorEngine === 'oxyfuscator'
                     ? 'Protected link serves the full script compiled directly with Oxyfuscator (LZ compression, Base85, and Anti-Tamper Guard).'
-                    : activeScript.obfuscatorEngine === 'catph'
-                      ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
-                      : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
+                    : activeScript.obfuscatorEngine === 'cirus'
+                      ? 'Protected link serves the full script compiled directly with Cirus Obfuscator (2-line state-machine wrapper with Luau buffer decode and Anti-Tamper).'
+                      : activeScript.obfuscatorEngine === 'catph'
+                        ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
+                        : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
               </p>
             </div>
             <button

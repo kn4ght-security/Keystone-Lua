@@ -13,6 +13,12 @@ import {
   type MercuryTarget,
 } from './mercuryRunner.ts';
 import {
+  MAX_CIRUS_BYTES,
+  normalizeCirusTier,
+  obfuscateCirus,
+  type CirusTier,
+} from './cirus/index.ts';
+import {
   normalizeOxyPreset,
   obfuscateOxy,
   type OxyPresetName,
@@ -545,12 +551,14 @@ export async function getProtectedAuthBridgePayload(params: {
   scriptId: string;
   engine?: HostedObfuscatorEngine;
 }): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
-  const bridgeEngine: 'catph' | 'azt' | 'oxyfuscator' =
+  const bridgeEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' =
     params.engine === 'catph'
       ? 'catph'
       : params.engine === 'oxyfuscator'
         ? 'oxyfuscator'
-        : 'azt';
+        : params.engine === 'cirus'
+          ? 'cirus'
+          : 'azt';
   const cacheKey = `${params.origin.replace(/\/+$/, '')}::${params.scriptId}::${bridgeEngine}`;
   let entry = authBridgeCache.get(cacheKey);
 
@@ -581,6 +589,19 @@ export async function getProtectedAuthBridgePayload(params: {
               enableAntiTamper: true,
             });
             output = oxyRes.code;
+          } catch {
+            // Fall back to AZT VM if unexpected error occurs
+          }
+        } else if (bridgeEngine === 'cirus') {
+          try {
+            const cirusRes = obfuscateCirus(bridgeSource, {
+              tier: 'cat',
+              seed: randomSeed32(),
+              enableAntiTamper: true,
+              enableAntiHook: true,
+              enableAntiDump: true,
+            });
+            output = cirusRes.code;
           } catch {
             // Fall back to AZT VM if unexpected error occurs
           }
@@ -654,6 +675,39 @@ async function compileHostedScriptUncached(params: {
   engine: HostedObfuscatorEngine;
 }): Promise<string> {
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
+  if (params.engine === 'cirus') {
+    if (inputBytes <= MAX_CIRUS_BYTES) {
+      try {
+        const cirusResult = obfuscateCirus(params.source, {
+          tier: 'tiger',
+          seed: randomSeed32(),
+          enableAntiTamper: true,
+          enableAntiHook: true,
+          enableAntiDump: true,
+        });
+        return cirusResult.code;
+      } catch {
+        return buildStreamingFallbackWrapper({
+          scriptId: params.scriptId,
+          scriptName: params.scriptName,
+          source: params.source,
+          keyLabel: params.keyLabel,
+          reasonNote: 'Streaming Fallback Payload',
+          watermarkComment: '-- protected by Cirus Obfuscator',
+        });
+      }
+    }
+
+    return buildStreamingFallbackWrapper({
+      scriptId: params.scriptId,
+      scriptName: params.scriptName,
+      source: params.source,
+      keyLabel: params.keyLabel,
+      reasonNote: 'High-Speed Streaming Output (>1 MB)',
+      watermarkComment: '-- protected by Cirus Obfuscator',
+    });
+  }
+
   if (params.engine === 'oxyfuscator') {
     if (inputBytes <= MAX_OXY_AST_BYTES) {
       try {
@@ -901,6 +955,7 @@ export type StandaloneObfuscatorEngine =
   | 'azt'
   | 'mercury'
   | 'oxyfuscator'
+  | 'cirus'
   | 'streaming';
 
 export interface StandaloneObfuscateResult {
@@ -929,6 +984,7 @@ export async function obfuscateLuaStandaloneAsync(params: {
   mercuryPreset?: MercuryPreset;
   mercuryTarget?: MercuryTarget;
   oxyPreset?: OxyPresetName;
+  cirusTier?: CirusTier;
 }): Promise<StandaloneObfuscateResult> {
   const startMs = Date.now();
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
@@ -1083,6 +1139,57 @@ export async function obfuscateLuaStandaloneAsync(params: {
       elapsedMs: oxyRes.elapsedMs,
       inputBytes,
       outputBytes: Buffer.byteLength(oxyRes.code, 'utf8'),
+      stats: {
+        tokenCount: 0,
+        statementCount: 0,
+        constantPoolSize: 0,
+        irInstructionCount: 0,
+        payloadLength: inputBytes,
+      },
+    };
+  }
+
+  if (requestedEngine === 'cirus') {
+    const cirusTier = normalizeCirusTier(params.cirusTier);
+    if (inputBytes > MAX_CIRUS_BYTES) {
+      const wrapped = buildStreamingFallbackWrapper({
+        scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
+        scriptName: 'Obfuscated Script',
+        source: params.source,
+        reasonNote: 'High-Speed Streaming Wrapper (>1 MB)',
+        watermarkComment: '-- protected by Cirus Obfuscator',
+      });
+      return {
+        engine: 'streaming',
+        engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
+        code: wrapped,
+        elapsedMs: Math.max(1, Date.now() - startMs),
+        inputBytes,
+        outputBytes: Buffer.byteLength(wrapped, 'utf8'),
+        stats: {
+          tokenCount: 0,
+          statementCount: 0,
+          constantPoolSize: 0,
+          irInstructionCount: 0,
+          payloadLength: inputBytes,
+        },
+      };
+    }
+
+    const cirusRes = obfuscateCirus(params.source, {
+      tier: cirusTier,
+      seed: seedValue,
+      enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+    });
+    return {
+      engine: 'cirus',
+      engineLabel: `Cirus Obfuscator (${cirusRes.tier})`,
+      code: cirusRes.code,
+      elapsedMs: cirusRes.elapsedMs,
+      inputBytes,
+      outputBytes: cirusRes.outputBytes,
       stats: {
         tokenCount: 0,
         statementCount: 0,

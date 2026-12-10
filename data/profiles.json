@@ -42,5 +42,16 @@
     "passwordHash": "329c644285d7244d146f611a32a28036:56a6aaa2004d9f1551b3be479fda04790f274e8e7b885ff0393406c18067ddba2c669ec6270a2667428933510a37a8a77a6de2b70f219f6696cbdb628e485d61",
     "createdAt": "2026-12-10T10:39:27.258Z",
     "updatedAt": "2026-12-10T10:39:27.258Z"
+  },
+  {
+    "uid": "local_6cd13d2c46e5f20d64df",
+    "displayName": "CirusTester",
+    "email": "cirus_test_1796910780053@example.com",
+    "emailVerified": false,
+    "provider": "password",
+    "photoURL": "",
+    "passwordHash": "9d39534b16a59675ee742a6141670129:554b1516886f727ad3224a339c7c4badf28292459b0f4947c83e841785a75ded9e313cfd9f4e677cb50736e17e5260c02c7c7cc439db3898a97d88486619a692",
+    "createdAt": "2026-12-10T13:53:00.070Z",
+    "updatedAt": "2026-12-10T13:53:00.070Z"
   }
 ]

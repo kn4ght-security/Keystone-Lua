@@ -1,6 +1,7 @@
 import type {
   AccessLogItem,
   AuthKeyItem,
+  CirusTier,
   HostedObfuscatorEngine,
   LayerSimulationResult,
   MercuryPreset,
@@ -550,7 +551,7 @@ export async function obfuscateLuaCode(
     enableAntiTamper: boolean;
     enableAntiHook: boolean;
     enableAntiDump: boolean;
-    preset?: MercuryPreset | OxyPreset;
+    preset?: MercuryPreset | OxyPreset | CirusTier;
     target?: MercuryTarget;
   },
   onProgress?: (percent: number, stage: string) => void

@@ -110,7 +110,7 @@
         },
         "obfuscatorEngine": {
           "type": "string",
-          "enum": ["azt", "catph", "mercury", "oxyfuscator"],
+          "enum": ["azt", "catph", "mercury", "oxyfuscator", "cirus"],
           "description": "Obfuscator compiler engine used to build the protected script."
         },
         "sizeBytes": {

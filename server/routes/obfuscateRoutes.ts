@@ -8,6 +8,7 @@ import {
   pendingObfuscatedDownloads,
   pendingUploads,
 } from '../cache/pendingState.ts';
+import { normalizeCirusTier } from '../cirus/index.ts';
 import {
   obfuscateLuaStandaloneAsync,
   type StandaloneObfuscatorEngine,
@@ -39,12 +40,14 @@ async function executeStandaloneObfuscation(
     rawEngine === 'azt' ||
     rawEngine === 'mercury' ||
     rawEngine === 'oxyfuscator' ||
+    rawEngine === 'cirus' ||
     rawEngine === 'streaming'
       ? rawEngine
       : 'catph';
   const mercuryPreset = normalizeMercuryPreset(body.preset);
   const mercuryTarget = normalizeMercuryTarget(body.target);
   const oxyPreset = normalizeOxyPreset(body.preset);
+  const cirusTier = normalizeCirusTier(body.preset);
 
   let seed: number | undefined;
   if (typeof body.seed === 'number' && Number.isFinite(body.seed)) {
@@ -67,6 +70,7 @@ async function executeStandaloneObfuscation(
       mercuryPreset,
       mercuryTarget,
       oxyPreset,
+      cirusTier,
     });
 
     const outputBuf = Buffer.from(result.code, 'utf8');

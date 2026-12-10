@@ -1,0 +1,18 @@
+[
+  {
+    "id": "649fac0b9c7a",
+    "timestamp": "2026-12-10T13:53:00.263Z",
+    "scriptId": "6BrDTdpEdZBbVVarYVGx",
+    "layer": "protected_payload",
+    "clientType": "Roblox/WinInet",
+    "outcome": "Full Obfuscated Script delivered (Public Access, Cirus Obfuscator)"
+  },
+  {
+    "id": "51caef47fd8e",
+    "timestamp": "2026-12-10T13:53:00.257Z",
+    "scriptId": "6BrDTdpEdZBbVVarYVGx",
+    "layer": "layer1_403",
+    "clientType": "Mozilla/5.0 Chrome/120.0",
+    "outcome": "403 Unauthorized Endpoint served"
+  }
+]
