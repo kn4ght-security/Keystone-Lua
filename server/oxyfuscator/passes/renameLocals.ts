@@ -132,6 +132,23 @@ function resolve(scope: Scope, name: string, tokenIndex: number): Binding | unde
   return undefined;
 }
 
+function isExprCompleteToken(tok: Token | undefined): boolean {
+  if (!tok) return false;
+  return (
+    tok.kind === 'identifier' ||
+    tok.kind === 'number' ||
+    tok.kind === 'string' ||
+    (tok.kind === 'interp_string' && tok.text.endsWith('`')) ||
+    tok.text === ')' ||
+    tok.text === ']' ||
+    tok.text === '}' ||
+    tok.text === 'true' ||
+    tok.text === 'false' ||
+    tok.text === 'nil' ||
+    tok.text === 'end'
+  );
+}
+
 function findLocalActivationIndex(
   tokens: Token[],
   sig: number[],
@@ -141,6 +158,9 @@ function findLocalActivationIndex(
   let s = startS;
   let bracketDepth = 0;
   let seenEq = false;
+  let expectDeclIdent = true;
+  let lastNonTypeTok: Token | undefined;
+  let justClosedIfExprAt = -2;
   const miniBlocks: Array<'block' | 'if_expr' | 'if_stmt'> = [];
 
   while (s < sig.length) {
@@ -150,18 +170,25 @@ function findLocalActivationIndex(
       continue;
     }
     const t = tokens[idx]!;
-    const prevIdx = sig[s - 1];
-    const prev = prevIdx !== undefined ? tokens[prevIdx] : undefined;
     const isTopLevel = bracketDepth === 0 && miniBlocks.length === 0;
 
     if (isTopLevel) {
-      if (t.text === '=') {
-        seenEq = true;
-        s++;
-        continue;
-      }
       if (!seenEq) {
-        if (t.kind === 'identifier' || t.text === ',') {
+        if (expectDeclIdent && t.kind === 'identifier') {
+          expectDeclIdent = false;
+          lastNonTypeTok = t;
+          s++;
+          continue;
+        }
+        if (!expectDeclIdent && t.text === ',') {
+          expectDeclIdent = true;
+          lastNonTypeTok = t;
+          s++;
+          continue;
+        }
+        if (!expectDeclIdent && t.text === '=') {
+          seenEq = true;
+          lastNonTypeTok = t;
           s++;
           continue;
         }
@@ -171,13 +198,14 @@ function findLocalActivationIndex(
 
       if (t.text === 'if') {
         const isExpr =
-          prev !== undefined &&
-          !typeTokenIndices.has(prevIdx!) &&
-          (prev.text === '=' || IF_EXPR_PREV_TOKENS.has(prev.text));
+          justClosedIfExprAt === s - 1 ||
+          (lastNonTypeTok !== undefined &&
+            (lastNonTypeTok.text === '=' || IF_EXPR_PREV_TOKENS.has(lastNonTypeTok.text)));
         if (!isExpr) {
           return idx;
         }
         miniBlocks.push('if_expr');
+        lastNonTypeTok = t;
         s++;
         continue;
       }
@@ -195,22 +223,7 @@ function findLocalActivationIndex(
         return idx;
       }
 
-      if (
-        prev &&
-        !typeTokenIndices.has(prevIdx!) &&
-        t.kind === 'identifier' &&
-        (prev.kind === 'identifier' ||
-          prev.kind === 'number' ||
-          prev.kind === 'string' ||
-          prev.kind === 'interp_string' ||
-          prev.text === ')' ||
-          prev.text === ']' ||
-          prev.text === '}' ||
-          prev.text === 'true' ||
-          prev.text === 'false' ||
-          prev.text === 'nil' ||
-          prev.text === 'end')
-      ) {
+      if (isExprCompleteToken(lastNonTypeTok) && (t.kind === 'identifier' || t.text === 'function')) {
         return idx;
       }
     }
@@ -225,14 +238,15 @@ function findLocalActivationIndex(
       } else if (t.text === 'if') {
         const topMini = miniBlocks[miniBlocks.length - 1];
         const isExpr =
-          prev !== undefined &&
-          !typeTokenIndices.has(prevIdx!) &&
-          (IF_EXPR_PREV_TOKENS.has(prev.text) ||
-            (topMini === 'if_expr' && (prev.text === 'then' || prev.text === 'else')));
+          justClosedIfExprAt === s - 1 ||
+          (lastNonTypeTok !== undefined &&
+            (IF_EXPR_PREV_TOKENS.has(lastNonTypeTok.text) ||
+              (topMini === 'if_expr' && (lastNonTypeTok.text === 'then' || lastNonTypeTok.text === 'else'))));
         miniBlocks.push(isExpr ? 'if_expr' : 'if_stmt');
       } else if (t.text === 'else') {
         if (miniBlocks[miniBlocks.length - 1] === 'if_expr') {
           miniBlocks.pop();
+          justClosedIfExprAt = s;
         }
       } else if (t.text === 'end') {
         const topMini = miniBlocks[miniBlocks.length - 1];
@@ -254,6 +268,8 @@ function findLocalActivationIndex(
         }
       }
     }
+
+    lastNonTypeTok = t;
     s++;
   }
 
@@ -276,6 +292,7 @@ export class RenameLocalsPass implements TransformPass {
     let pendingForVariables: number[] = [];
     let inUntilCond = false;
     let untilBracketDepth = 0;
+    let justClosedIfExprAt = -2;
 
     const pushScope = () => {
       scope = { parent: scope, bindings: new Map() };
@@ -319,6 +336,7 @@ export class RenameLocalsPass implements TransformPass {
             token.kind === 'identifier' &&
             prev !== undefined &&
             !UNTIL_CONTINUATION_PREV.has(prev.text) &&
+            !(prev.kind === 'interp_string' && prev.text.endsWith('{')) &&
             !typeTokenIndices.has(sig[s - 1]!);
 
           if (token.text === ';' || isStopWord || isNewStatementIdent) {
@@ -435,9 +453,10 @@ export class RenameLocalsPass implements TransformPass {
         const prev = previousSignificant(tokens, sig, s);
         const insideIfExpr = blockStack[blockStack.length - 1] === 'if_expr';
         const isExpr =
-          prev !== undefined &&
-          (IF_EXPR_PREV_TOKENS.has(prev.text) ||
-            (insideIfExpr && (prev.text === 'then' || prev.text === 'else')));
+          justClosedIfExprAt === s - 1 ||
+          (prev !== undefined &&
+            (IF_EXPR_PREV_TOKENS.has(prev.text) ||
+              (insideIfExpr && (prev.text === 'then' || prev.text === 'else'))));
         blockStack.push(isExpr ? 'if_expr' : 'if_stmt');
         continue;
       }
@@ -470,6 +489,7 @@ export class RenameLocalsPass implements TransformPass {
       if (token.text === 'else') {
         if (blockStack[blockStack.length - 1] === 'if_expr') {
           blockStack.pop();
+          justClosedIfExprAt = s;
         } else {
           popScope();
           pushScope();

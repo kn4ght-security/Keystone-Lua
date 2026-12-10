@@ -222,8 +222,7 @@ export function tokenize(source: string): Token[] {
             break;
           }
           if (source[j] === '{') {
-            push('interp_string', source.slice(segStart, j), line);
-            push('symbol', '{', line);
+            push('interp_string', source.slice(segStart, j + 1), line);
             const afterExpr = scanRange(j + 1, endLimit, true);
             if (afterExpr < endLimit && source[afterExpr] === '}') {
               segStart = afterExpr; // includes closing '}' in the next interp_string segment

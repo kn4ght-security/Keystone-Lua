@@ -31,5 +31,16 @@
     "passwordHash": "4d4ba9b05ad05a2c27ac7ad7df7de73e:1f402f4a61c6e9885f9f5e23bccb11ddb68462f10d8385ba26a4a1216a04e495ad3d1a386664b40d040c03b53f4b4cc0b689aef0ab62f57f8e1bbf0ac3c7e6fb",
     "createdAt": "2026-12-09T12:10:20.242Z",
     "updatedAt": "2026-12-09T12:10:20.242Z"
+  },
+  {
+    "uid": "local_e6e9378706c6e29bd4d9",
+    "displayName": "Tester",
+    "email": "obf_fix_check_1796899167185@example.com",
+    "emailVerified": false,
+    "provider": "password",
+    "photoURL": "",
+    "passwordHash": "329c644285d7244d146f611a32a28036:56a6aaa2004d9f1551b3be479fda04790f274e8e7b885ff0393406c18067ddba2c669ec6270a2667428933510a37a8a77a6de2b70f219f6696cbdb628e485d61",
+    "createdAt": "2026-12-10T10:39:27.258Z",
+    "updatedAt": "2026-12-10T10:39:27.258Z"
   }
 ]

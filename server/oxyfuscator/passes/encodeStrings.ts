@@ -38,9 +38,27 @@ export class EncodeStringsPass implements TransformPass {
       const bytes = utf8Bytes(value);
       if (bytes.length > 1024) continue;
 
+      let prevSig: { kind: string; text: string } | undefined;
+      for (let p = i - 1; p >= 0; p--) {
+        const pt = tokens[p]!;
+        if (pt.kind !== 'whitespace' && pt.kind !== 'comment') {
+          prevSig = pt;
+          break;
+        }
+      }
+      const isParentlessCall =
+        prevSig !== undefined &&
+        (prevSig.kind === 'identifier' ||
+          prevSig.kind === 'string' ||
+          (prevSig.kind === 'interp_string' && prevSig.text.endsWith('`')) ||
+          prevSig.text === ')' ||
+          prevSig.text === ']' ||
+          prevSig.text === '}');
+
       const key = context.random.int(7, 223);
       const encoded = bytes.map((byte) => (byte + key) % 256);
-      token.text = `${decoder}({${encoded.join(',')}},${key})`;
+      const callExpr = `${decoder}({${encoded.join(',')}},${key})`;
+      token.text = isParentlessCall ? `(${callExpr})` : callExpr;
       changed = true;
     }
 

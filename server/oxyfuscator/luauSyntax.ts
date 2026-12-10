@@ -107,6 +107,7 @@ export function analyzeLuauSyntax(tokens: Token[]): LuauSyntaxInfo {
     let angle = 0;
     let s = startS;
     let prevTok: Token | undefined;
+    let expectingAtom = true;
 
     while (s < sig.length) {
       const idx = sig[s]!;
@@ -144,19 +145,61 @@ export function analyzeLuauSyntax(tokens: Token[]): LuauSyntaxInfo {
         ) {
           break;
         }
+        if (!expectingAtom) {
+          const canContinue =
+            t.text === '.' ||
+            t.text === '|' ||
+            t.text === '&' ||
+            t.text === '->' ||
+            t.text === '?' ||
+            (t.text === '<' && prevTok !== undefined && (prevTok.kind === 'identifier' || prevTok.text === '>')) ||
+            (t.text === '(' && prevTok?.text === 'typeof');
+          if (!canContinue) {
+            break;
+          }
+        }
       }
 
       typeTokenIndices.add(idx);
 
-      if (t.text === '(') paren++;
-      else if (t.text === ')') paren = Math.max(0, paren - 1);
-      else if (t.text === '{') brace++;
-      else if (t.text === '}') brace = Math.max(0, brace - 1);
-      else if (t.text === '[') bracket++;
-      else if (t.text === ']') bracket = Math.max(0, bracket - 1);
-      else if (t.text === '<') angle++;
-      else if (t.text === '>') {
+      if (t.text === '(') {
+        paren++;
+        expectingAtom = false;
+      } else if (t.text === ')') {
+        paren = Math.max(0, paren - 1);
+        if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+          expectingAtom = false;
+        }
+      } else if (t.text === '{') {
+        brace++;
+        expectingAtom = false;
+      } else if (t.text === '}') {
+        brace = Math.max(0, brace - 1);
+        if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+          expectingAtom = false;
+        }
+      } else if (t.text === '[') {
+        bracket++;
+        expectingAtom = false;
+      } else if (t.text === ']') {
+        bracket = Math.max(0, bracket - 1);
+        if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+          expectingAtom = false;
+        }
+      } else if (t.text === '<') {
+        angle++;
+        expectingAtom = false;
+      } else if (t.text === '>') {
         if (angle > 0) angle--;
+        if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+          expectingAtom = false;
+        }
+      } else if (depth === 0) {
+        if (t.text === '.' || t.text === '|' || t.text === '&' || t.text === '->') {
+          expectingAtom = true;
+        } else {
+          expectingAtom = false;
+        }
       }
 
       prevTok = t;
@@ -166,23 +209,68 @@ export function analyzeLuauSyntax(tokens: Token[]): LuauSyntaxInfo {
     return s - 1;
   }
 
-  let braceDepth = 0;
+  const containerStack: Array<'table' | 'block'> = [];
 
   for (let s = 0; s < sig.length; s++) {
     const idx = sig[s]!;
     if (typeTokenIndices.has(idx)) continue;
     const t = tokens[idx]!;
 
-    // Track table constructor keys: { key = val, key2 = val2 }
+    // Track table constructors vs code blocks so statements inside `{ f = function() ... end }` are not treated as table keys
     if (t.text === '{') {
-      braceDepth++;
+      containerStack.push('table');
       continue;
     }
     if (t.text === '}') {
-      braceDepth = Math.max(0, braceDepth - 1);
+      if (containerStack[containerStack.length - 1] === 'table') {
+        containerStack.pop();
+      }
       continue;
     }
-    if (braceDepth > 0 && t.kind === 'identifier') {
+    if (t.kind === 'keyword' && (t.text === 'do' || t.text === 'then')) {
+      const prev = tokAt(s - 1);
+      // Only push block for `if` statement `then` or `for`/`while`/`do` blocks; `if` expr does not have `end`
+      if (t.text === 'do') {
+        containerStack.push('block');
+      } else {
+        // Check backward whether this `then` is for a statement `if` vs an expression `if`
+        let inExpr = false;
+        for (let k = s - 1; k >= 0; k--) {
+          const kt = tokAt(k)!;
+          if (kt.text === 'if') {
+            const beforeIf = tokAt(k - 1);
+            if (
+              beforeIf &&
+              (beforeIf.text === '=' ||
+                beforeIf.text === 'return' ||
+                beforeIf.text === '(' ||
+                beforeIf.text === '[' ||
+                beforeIf.text === '{' ||
+                beforeIf.text === ',' ||
+                beforeIf.text === 'and' ||
+                beforeIf.text === 'or' ||
+                beforeIf.text === 'not')
+            ) {
+              inExpr = true;
+            }
+            break;
+          }
+        }
+        if (!inExpr) {
+          containerStack.push('block');
+        }
+      }
+      void prev;
+      continue;
+    }
+    if (t.kind === 'keyword' && t.text === 'end') {
+      if (containerStack[containerStack.length - 1] === 'block') {
+        containerStack.pop();
+      }
+      continue;
+    }
+
+    if (containerStack[containerStack.length - 1] === 'table' && t.kind === 'identifier') {
       const prev = tokAt(s - 1);
       const next = tokAt(s + 1);
       if (
@@ -269,9 +357,11 @@ export function analyzeLuauSyntax(tokens: Token[]): LuauSyntaxInfo {
 
     // Function generics `<T>`, parameter types `(a: T, b: U)`, and return type `: R`
     if (t.text === 'function') {
+      containerStack.push('block');
       let cursor = s + 1;
       while (cursor < sig.length) {
-        const curTok = tokAt(cursor)!;
+        const curTok = tokAt(cursor);
+        if (!curTok) break;
         if (curTok.text === '<') {
           cursor = consumeGenericAngles(cursor) + 1;
           break;
@@ -285,7 +375,8 @@ export function analyzeLuauSyntax(tokens: Token[]): LuauSyntaxInfo {
       if (tokAt(cursor)?.text === '(') {
         cursor++;
         while (cursor < sig.length) {
-          const curTok = tokAt(cursor)!;
+          const curTok = tokAt(cursor);
+          if (!curTok) break;
           if (curTok.text === ')') {
             cursor++;
             break;

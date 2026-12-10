@@ -9,7 +9,7 @@ export class StripCommentsPass implements TransformPass {
       .map((token) => {
         if (token.kind !== 'comment') return token.text;
         const newlines = (token.text.match(/\n/g) ?? []).length;
-        return '\n'.repeat(newlines);
+        return newlines > 0 ? '\n'.repeat(newlines) : ' ';
       })
       .join('');
   }
