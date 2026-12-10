@@ -457,7 +457,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 onChange={(e) => setEnableAntiTamper(e.target.checked)}
                 className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
               />
-              <span>Anti-Tamper Guard (Patched Luau &amp; Cross-Lua Runtime)</span>
+              <span>Anti-Tamper Guard</span>
             </label>
           </div>
         ) : (
@@ -551,8 +551,8 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                     : oxyPreset === 'minimum' || oxyPreset === 'balanced'
                       ? activePayloadBytes > 2 * 1024 * 1024
                         ? 'Payloads over 2 MB use High-Speed Native Buffer Streaming.'
-                        : `Oxyfuscator Luau-Patched (${oxyPreset} preset · up to 2 MB).`
-                      : `Oxyfuscator Luau-Patched (${oxyPreset} preset · LZ + Base85 + Guard up to 350 KB).`
+                        : `Oxyfuscator (${oxyPreset} preset · up to 2 MB).`
+                      : `Oxyfuscator (${oxyPreset} preset · LZ + Base85 + Guard up to 350 KB).`
                   : engine === 'catph'
                     ? activePayloadBytes > 250_000
                       ? 'Payloads over 250 KB use High-Speed Native Buffer Streaming.'

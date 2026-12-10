@@ -177,7 +177,7 @@ export function ProtectionInspector({
                 {activeScript.obfuscatorEngine === 'mercury'
                   ? 'Protected link serves the full script compiled directly via the Mercury Obfuscator API (maximum preset, Roblox target).'
                   : activeScript.obfuscatorEngine === 'oxyfuscator'
-                    ? 'Protected link serves the full script compiled directly with Luau-patched Oxyfuscator (LZ compression, Base85, and Anti-Tamper Guard).'
+                    ? 'Protected link serves the full script compiled directly with Oxyfuscator (LZ compression, Base85, and Anti-Tamper Guard).'
                     : activeScript.obfuscatorEngine === 'catph'
                       ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
                       : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}

@@ -374,7 +374,7 @@ export function CreateLoadstringPanel({
               {obfuscatorEngine === 'mercury'
                 ? 'Mercury Obfuscator (maximum preset, Roblox target) up to 450 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
                 : obfuscatorEngine === 'oxyfuscator'
-                  ? 'Luau-patched Oxyfuscator (maximum preset: LZ + Base85 + Guard) up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                  ? 'Oxyfuscator (maximum preset: LZ + Base85 + Guard) up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
                   : obfuscatorEngine === 'catph'
                     ? 'Full/Fast Catph CustomVM up to 250 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
                     : 'AZT Obfuscator VM up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'}

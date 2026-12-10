@@ -125,8 +125,8 @@ export function LegalAndInfoPage({
               <h4 className="font-semibold text-slate-100">2. Adaptive Lag-Free Obfuscation</h4>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Small scripts compile through Catph CustomVM, AZT Obfuscator, Mercury, or
-                Luau-patched Oxyfuscator, medium scripts run on Catph&apos;s Fast VM profile, and
-                huge scripts up to 40 MB compile into native Luau{' '}
+                Oxyfuscator, medium scripts run on Catph&apos;s Fast VM profile, and huge scripts up
+                to 40 MB compile into native Luau{' '}
                 <code className="font-mono text-slate-200">buffer</code> streams with zero runtime
                 stuttering.
               </p>

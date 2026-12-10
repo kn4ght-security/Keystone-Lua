@@ -33,7 +33,7 @@ export function obfuscateOxy(source: string, options: OxyfuscatorOptions): {
   }
 
   return {
-    code: `-- Protected using Oxyfuscator v0.9 (Keystone Luau-Patched)\n${output}`,
+    code: output,
     preset,
     seed,
     elapsedMs: Math.round((performance.now() - start) * 100) / 100,

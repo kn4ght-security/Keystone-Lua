@@ -1078,7 +1078,7 @@ export async function obfuscateLuaStandaloneAsync(params: {
     });
     return {
       engine: 'oxyfuscator',
-      engineLabel: `Oxyfuscator v0.9 (${oxyRes.preset}, Luau-Patched)`,
+      engineLabel: `Oxyfuscator (${oxyRes.preset})`,
       code: oxyRes.code,
       elapsedMs: oxyRes.elapsedMs,
       inputBytes,
