@@ -1,9 +1,140 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import zlib from 'zlib';
 import { AZTObfuscator } from './azt/index.ts';
 import { MAX_CATPH_AST_BYTES, runCatphObfuscate } from './catphRunner.ts';
-import type { HostedObfuscatorEngine } from './storage.ts';
+import {
+  MAX_MERCURY_BYTES,
+  normalizeMercuryPreset,
+  normalizeMercuryTarget,
+  runMercuryObfuscate,
+  type MercuryPreset,
+  type MercuryTarget,
+} from './mercuryRunner.ts';
+import {
+  normalizeOxyPreset,
+  obfuscateOxy,
+  type OxyPresetName,
+} from './oxyfuscator/index.ts';
+import { normalizeHostedEngine, type HostedObfuscatorEngine } from './storage.ts';
 
-const MAX_AZT_AST_BYTES = 2 * 1024 * 1024; // 2 MB threshold for full AST/IR VM compilation
+const MAX_AZT_AST_BYTES = 350 * 1024; // 350 KB threshold for AZT bytecode VM; larger scripts route to Native-Speed Streaming
+const MAX_OXY_AST_BYTES = 350 * 1024; // 350 KB threshold for Oxyfuscator layered VM; larger scripts route to Native-Speed Streaming
+const COMPILED_CACHE_DIR = path.resolve(process.cwd(), 'data', 'compiled');
+const MAX_MEM_CACHE_BYTES = 96 * 1024 * 1024; // 96 MB bounded in-memory compiled script LRU cache
+const MAX_AUTH_BRIDGE_CACHE_ENTRIES = 256;
+
+interface CompiledMemoryEntry {
+  code: string;
+  etag: string;
+  brotli: Buffer | null;
+  gzip: Buffer | null;
+  byteLength: number;
+}
+
+interface AuthBridgeEntry {
+  code: string;
+  etag: string;
+  brotli: Buffer | null;
+  gzip: Buffer | null;
+}
+
+const compiledMemoryCache = new Map<string, CompiledMemoryEntry>();
+let compiledMemoryBytes = 0;
+const inFlightCompiles = new Map<string, Promise<string>>();
+const authBridgeCache = new Map<string, AuthBridgeEntry>();
+const inFlightAuthBridges = new Map<string, Promise<AuthBridgeEntry>>();
+
+function computePayloadEtag(tagSeed: string, code: string): string {
+  const hash = crypto.createHash('sha1').update(tagSeed).update(':').update(code).digest('hex').slice(0, 16);
+  return `ksl-${hash}`;
+}
+
+function compressBrotliFast(text: string): Buffer {
+  return zlib.brotliCompressSync(text, {
+    params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 },
+  });
+}
+
+function compressGzipFast(text: string): Buffer {
+  return zlib.gzipSync(text, { level: 6 });
+}
+
+function setMemoryCacheEntry(
+  cacheKey: string,
+  code: string,
+  etagSeed: string
+): CompiledMemoryEntry {
+  const existing = compiledMemoryCache.get(cacheKey);
+  if (existing) {
+    compiledMemoryBytes -= existing.byteLength;
+    compiledMemoryCache.delete(cacheKey);
+  }
+  const byteLength = Buffer.byteLength(code, 'utf8');
+  const entry: CompiledMemoryEntry = {
+    code,
+    etag: computePayloadEtag(etagSeed, code),
+    brotli: null,
+    gzip: null,
+    byteLength,
+  };
+  if (byteLength <= MAX_MEM_CACHE_BYTES) {
+    while (compiledMemoryBytes + byteLength > MAX_MEM_CACHE_BYTES && compiledMemoryCache.size > 0) {
+      const oldestKey = compiledMemoryCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = compiledMemoryCache.get(oldestKey);
+      compiledMemoryCache.delete(oldestKey);
+      if (oldest) compiledMemoryBytes = Math.max(0, compiledMemoryBytes - oldest.byteLength);
+    }
+    compiledMemoryCache.set(cacheKey, entry);
+    compiledMemoryBytes += byteLength;
+  }
+  return entry;
+}
+
+function attachLazyCompressedSize(entry: CompiledMemoryEntry, addedBytes: number): void {
+  entry.byteLength += addedBytes;
+  compiledMemoryBytes += addedBytes;
+  while (compiledMemoryBytes > MAX_MEM_CACHE_BYTES && compiledMemoryCache.size > 1) {
+    const oldestKey = compiledMemoryCache.keys().next().value;
+    if (!oldestKey || compiledMemoryCache.get(oldestKey) === entry) break;
+    const oldest = compiledMemoryCache.get(oldestKey);
+    compiledMemoryCache.delete(oldestKey);
+    if (oldest) compiledMemoryBytes = Math.max(0, compiledMemoryBytes - oldest.byteLength);
+  }
+}
+
+function getCompiledDiskPath(scriptId: string, engine: HostedObfuscatorEngine, sha256: string): string {
+  const safeSha = sha256.replace(/[^a-f0-9]/gi, '').slice(0, 16) || 'nosha';
+  return path.resolve(COMPILED_CACHE_DIR, `${scriptId}.${engine}.${safeSha}.lua`);
+}
+
+export function invalidateCompiledScriptCache(scriptId: string): void {
+  for (const key of Array.from(compiledMemoryCache.keys())) {
+    if (key.startsWith(`${scriptId}:`)) {
+      const entry = compiledMemoryCache.get(key);
+      compiledMemoryCache.delete(key);
+      if (entry) compiledMemoryBytes = Math.max(0, compiledMemoryBytes - entry.byteLength);
+    }
+  }
+  for (const key of Array.from(authBridgeCache.keys())) {
+    if (key.includes(`::${scriptId}::`)) {
+      authBridgeCache.delete(key);
+    }
+  }
+  try {
+    if (fs.existsSync(COMPILED_CACHE_DIR)) {
+      for (const file of fs.readdirSync(COMPILED_CACHE_DIR)) {
+        if (file.startsWith(`${scriptId}.`)) {
+          fs.unlinkSync(path.join(COMPILED_CACHE_DIR, file));
+        }
+      }
+    }
+  } catch {
+    // Ignore cache cleanup errors
+  }
+}
 
 export function escapeHtml(input: string): string {
   return input
@@ -33,11 +164,6 @@ function randomSeed32(): number {
   return crypto.randomBytes(4).readUInt32BE(0) || 0x415a5435;
 }
 
-function randomLuaIdent(prefixSeed?: string): string {
-  const hex = crypto.randomBytes(4).toString('hex');
-  return prefixSeed ? `_${prefixSeed}_${hex}` : `_0x${hex}`;
-}
-
 function buildShuffledBase64Alphabet(seedHex: string): string {
   const std = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const chars = std.split('');
@@ -54,16 +180,40 @@ function buildShuffledBase64Alphabet(seedHex: string): string {
 function encodeCustomBase64(buf: Buffer, alphabet: string): string {
   const std = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const b64 = buf.toString('base64');
-  const map = new Map<string, string>();
+  // Fast 256-entry ASCII lookup array instead of Map.get per char
+  const table = new Array<string>(128);
+  for (let i = 0; i < 128; i++) {
+    table[i] = String.fromCharCode(i);
+  }
   for (let i = 0; i < std.length; i++) {
-    map.set(std[i], alphabet[i]);
+    table[std.charCodeAt(i)] = alphabet[i];
   }
-  let out = '';
-  for (let i = 0; i < b64.length; i++) {
-    const ch = b64[i];
-    out += ch === '=' ? '=' : map.get(ch) ?? ch;
+  const len = b64.length;
+  const parts: string[] = [];
+  const CHUNK = 65536;
+  for (let start = 0; start < len; start += CHUNK) {
+    const end = Math.min(len, start + CHUNK);
+    let seg = '';
+    for (let i = start; i < end; i++) {
+      seg += table[b64.charCodeAt(i)];
+    }
+    parts.push(seg);
   }
-  return out;
+  return parts.join('');
+}
+
+function derive256ByteXorKey(scriptId: string, saltHex: string): number[] {
+  const blocks: Buffer[] = [];
+  for (let blockIdx = 0; blockIdx < 8; blockIdx++) {
+    blocks.push(
+      crypto
+        .createHash('sha256')
+        .update(`${scriptId}:${saltHex}:${blockIdx}`)
+        .digest()
+    );
+  }
+  const fullKey = Buffer.concat(blocks);
+  return Array.from(fullKey);
 }
 
 function buildStreamingFallbackWrapper(params: {
@@ -76,120 +226,171 @@ function buildStreamingFallbackWrapper(params: {
 }): string {
   const saltHex = crypto.randomBytes(16).toString('hex');
   const rawBuf = Buffer.from(params.source, 'utf8');
-  const keyBuf = crypto.createHash('sha256').update(`${params.scriptId}:${saltHex}`).digest();
-  const xorKey = Array.from(keyBuf.subarray(0, 24));
-  const encrypted = Buffer.allocUnsafe(rawBuf.length);
+  const rawLen = rawBuf.length;
+  const xorKey = derive256ByteXorKey(params.scriptId, saltHex);
+  const encrypted = Buffer.allocUnsafe(rawLen);
 
-  for (let i = 0; i < rawBuf.length; i++) {
-    encrypted[i] = rawBuf[i] ^ xorKey[i % xorKey.length] ^ ((i * 13 + 0x5a) & 0xff);
+  for (let i = 0; i < rawLen; i++) {
+    encrypted[i] = rawBuf[i] ^ xorKey[i & 255];
   }
 
   const alphabet = buildShuffledBase64Alphabet(saltHex);
   const encodedPayload = encodeCustomBase64(encrypted, alphabet);
 
-  const vAlpha = randomLuaIdent();
-  const vKey = randomLuaIdent();
-  const vBlob = randomLuaIdent();
-  const vMap = randomLuaIdent();
-  const vOut = randomLuaIdent();
-  const vDec = randomLuaIdent();
-  const vRun = randomLuaIdent();
-  const vEnv = randomLuaIdent();
-  const vGuard = randomLuaIdent();
-  const vArgs = randomLuaIdent();
-
+  // Build 0-indexed Lua table literal {[0]=k0, k1, ..., k255}
+  const luaKeyLiteral = `{[0]=${xorKey[0]},${xorKey.slice(1).join(',')}}`;
   const headerLine = params.watermarkComment ?? '-- protected by keystone Lua';
 
   return `${headerLine}
 return (function(...)
-  local ${vArgs} = { n = select("#", ...), ... }
-  local function ${vGuard}()
-    if type(loadstring) ~= "function" and type(load) ~= "function" then
-      return error("[403] Environment check failed", 0)
-    end
-  end
-  ${vGuard}()
-
-  local ${vAlpha} = "${alphabet}"
-  local ${vKey} = {${xorKey.join(',')}}
-  local ${vBlob} = [[${encodedPayload}]]
-
-  local ${vMap} = {}
-  for i = 1, #${vAlpha} do
-    ${vMap}[string.byte(${vAlpha}, i)] = i - 1
+  local _args = { n = select("#", ...), ... }
+  local _load = loadstring or load
+  if type(_load) ~= "function" then
+    return error("[403] Environment check failed", 0)
   end
 
-  local function bxor(a, b)
-    if bit32 and bit32.bxor then
-      return bit32.bxor(a, b)
-    end
-    local res, bit = 0, 1
-    while a > 0 or b > 0 do
-      local aa, bb = a % 2, b % 2
-      if aa ~= bb then res = res + bit end
-      a = math.floor(a / 2)
-      b = math.floor(b / 2)
-      bit = bit * 2
-    end
-    return res
+  local _alpha = "${alphabet}"
+  local _key = ${luaKeyLiteral}
+  local _rawLen = ${rawLen}
+  local _blob = [=[${encodedPayload}]=]
+
+  local _sbyte = string.byte
+  local _map = {}
+  for i = 1, #_alpha do
+    _map[_sbyte(_alpha, i)] = i - 1
   end
 
-  local function ${vDec}(data)
-    local buf = {}
-    local idx = 1
+  local _bxor = bit32 and bit32.bxor
+  if not _bxor then
+    local _nx = {}
+    for a = 0, 15 do
+      local row = {}
+      for b = 0, 15 do
+        local r, p, x, y = 0, 1, a, b
+        for _ = 1, 4 do
+          local ax, by = x % 2, y % 2
+          if ax ~= by then r = r + p end
+          x = (x - ax) * 0.5
+          y = (y - by) * 0.5
+          p = p * 2
+        end
+        row[b] = r
+      end
+      _nx[a] = row
+    end
+    _bxor = function(a, b)
+      local al, bl = a % 16, b % 16
+      return _nx[(a - al) / 16][(b - bl) / 16] * 16 + _nx[al][bl]
+    end
+  end
+
+  local function _decodePayload(data)
+    if _rawLen == 0 then return "" end
     local len = #data
-    local i = 1
-    while i <= len do
-      local c1 = ${vMap}[string.byte(data, i)] or 0
-      local c2 = ${vMap}[string.byte(data, i + 1)] or 0
-      local b3 = string.byte(data, i + 2)
-      local b4 = string.byte(data, i + 3)
-      local c3 = (b3 == 61 or not b3) and -1 or (${vMap}[b3] or 0)
-      local c4 = (b4 == 61 or not b4) and -1 or (${vMap}[b4] or 0)
-      local n = c1 * 262144 + c2 * 4096 + (c3 >= 0 and c3 * 64 or 0) + (c4 >= 0 and c4 or 0)
-      buf[idx] = math.floor(n / 65536) % 256
-      idx = idx + 1
-      if c3 >= 0 then
-        buf[idx] = math.floor(n / 256) % 256
-        idx = idx + 1
+    if type(buffer) == "table" and type(buffer.create) == "function" and type(buffer.writeu8) == "function" and type(buffer.tostring) == "function" then
+      local _buf = buffer.create(_rawLen)
+      local _w8 = buffer.writeu8
+      local pos = 0
+      for i = 1, len, 4 do
+        local a, b, c, d = _sbyte(data, i, i + 3)
+        local c1 = _map[a] or 0
+        local c2 = _map[b] or 0
+        local r2 = c2 % 16
+        if c ~= 61 and c ~= nil and d ~= 61 and d ~= nil then
+          local c3 = _map[c] or 0
+          local c4 = _map[d] or 0
+          local r3 = c3 % 4
+          _w8(_buf, pos, _bxor(c1 * 4 + (c2 - r2) / 16, _key[pos % 256]))
+          pos = pos + 1
+          _w8(_buf, pos, _bxor(r2 * 16 + (c3 - r3) / 4, _key[pos % 256]))
+          pos = pos + 1
+          _w8(_buf, pos, _bxor(r3 * 64 + c4, _key[pos % 256]))
+          pos = pos + 1
+        elseif c ~= 61 and c ~= nil then
+          local c3 = _map[c] or 0
+          local r3 = c3 % 4
+          _w8(_buf, pos, _bxor(c1 * 4 + (c2 - r2) / 16, _key[pos % 256]))
+          pos = pos + 1
+          _w8(_buf, pos, _bxor(r2 * 16 + (c3 - r3) / 4, _key[pos % 256]))
+          pos = pos + 1
+        else
+          _w8(_buf, pos, _bxor(c1 * 4 + (c2 - r2) / 16, _key[pos % 256]))
+          pos = pos + 1
+        end
       end
-      if c4 >= 0 then
-        buf[idx] = n % 256
-        idx = idx + 1
-      end
-      i = i + 4
+      local outStr = buffer.tostring(_buf)
+      _buf = nil
+      return outStr
     end
 
-    local chars = {}
-    local keyLen = #${vKey}
-    for j = 1, #buf do
-      local k = ${vKey}[((j - 1) % keyLen) + 1]
-      local salt = ((j - 1) * 13 + 90) % 256
-      chars[j] = string.char(bxor(bxor(buf[j], k), salt))
+    local _chr = {}
+    local _schar = string.char
+    for idx = 0, 255 do
+      _chr[idx] = _schar(idx)
     end
-    return table.concat(chars)
+    local _tconcat = table.concat
+    local _chunks = {}
+    local _chunk = {}
+    local _ci = 0
+    local _pos = 0
+    for i = 1, len, 4 do
+      local a, b, c, d = _sbyte(data, i, i + 3)
+      local c1 = _map[a] or 0
+      local c2 = _map[b] or 0
+      local r2 = c2 % 16
+      if c ~= 61 and c ~= nil and d ~= 61 and d ~= nil then
+        local c3 = _map[c] or 0
+        local c4 = _map[d] or 0
+        local r3 = c3 % 4
+        _chunk[_ci + 1] = _chr[_bxor(c1 * 4 + (c2 - r2) / 16, _key[_pos % 256])]
+        _chunk[_ci + 2] = _chr[_bxor(r2 * 16 + (c3 - r3) / 4, _key[(_pos + 1) % 256])]
+        _chunk[_ci + 3] = _chr[_bxor(r3 * 64 + c4, _key[(_pos + 2) % 256])]
+        _ci = _ci + 3
+        _pos = _pos + 3
+      elseif c ~= 61 and c ~= nil then
+        local c3 = _map[c] or 0
+        local r3 = c3 % 4
+        _chunk[_ci + 1] = _chr[_bxor(c1 * 4 + (c2 - r2) / 16, _key[_pos % 256])]
+        _chunk[_ci + 2] = _chr[_bxor(r2 * 16 + (c3 - r3) / 4, _key[(_pos + 1) % 256])]
+        _ci = _ci + 2
+        _pos = _pos + 2
+      else
+        _chunk[_ci + 1] = _chr[_bxor(c1 * 4 + (c2 - r2) / 16, _key[_pos % 256])]
+        _ci = _ci + 1
+        _pos = _pos + 1
+      end
+      if _ci >= 4095 then
+        _chunks[#_chunks + 1] = _tconcat(_chunk, "", 1, _ci)
+        _ci = 0
+      end
+    end
+    if _ci > 0 then
+      _chunks[#_chunks + 1] = _tconcat(_chunk, "", 1, _ci)
+    end
+    return _tconcat(_chunks)
   end
 
-  local ${vOut} = ${vDec}(${vBlob})
-  ${vBlob} = ""
-  if #${vOut} == 0 then
+  local _rawSrc = _decodePayload(_blob)
+  _blob = ""
+  _map = nil
+  _key = nil
+  if #_rawSrc == 0 then
     return error("[403] Empty payload", 0)
   end
 
-  local ${vEnv} = setmetatable({}, { __index = (getfenv and getfenv(0)) or _ENV })
-  local ${vRun} = loadstring or load
-  local fn, err = ${vRun}(${vOut}, "@chunk")
-  ${vOut} = ""
+  local _env = setmetatable({}, { __index = (getfenv and getfenv(0)) or _ENV })
+  local fn, err = _load(_rawSrc, "@chunk")
+  _rawSrc = ""
   if not fn then
     return error("[0x1] Compilation error: " .. tostring(err), 0)
   end
   if setfenv then
-    pcall(setfenv, fn, ${vEnv})
+    pcall(setfenv, fn, _env)
   end
   local ok, result
-  if type(${vArgs}) == "table" and (${vArgs}.n or 0) > 0 then
+  if type(_args) == "table" and (_args.n or 0) > 0 then
     local unp = table.unpack or unpack
-    ok, result = xpcall(fn, function(e) return tostring(e) end, unp(${vArgs}, 1, ${vArgs}.n))
+    ok, result = xpcall(fn, function(e) return tostring(e) end, unp(_args, 1, _args.n))
   else
     ok, result = xpcall(fn, function(e) return tostring(e) end)
   end
@@ -339,45 +540,170 @@ return compiledFn(...)
 `;
 }
 
+export async function getProtectedAuthBridgePayload(params: {
+  origin: string;
+  scriptId: string;
+  engine?: HostedObfuscatorEngine;
+}): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
+  const bridgeEngine: 'catph' | 'azt' | 'oxyfuscator' =
+    params.engine === 'catph'
+      ? 'catph'
+      : params.engine === 'oxyfuscator'
+        ? 'oxyfuscator'
+        : 'azt';
+  const cacheKey = `${params.origin.replace(/\/+$/, '')}::${params.scriptId}::${bridgeEngine}`;
+  let entry = authBridgeCache.get(cacheKey);
+
+  if (!entry) {
+    let pending = inFlightAuthBridges.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        const bridgeSource = buildProtectedAuthBridgeLuaSource(params);
+        let output: string | null = null;
+        if (bridgeEngine === 'catph') {
+          try {
+            const catphRes = await runCatphObfuscate({
+              source: bridgeSource,
+              seed: randomSeed32(),
+              enableAntiTamper: true,
+              enableAntiHook: true,
+              enableAntiDump: true,
+            });
+            output = catphRes.code;
+          } catch {
+            // Fall back to AZT VM if WASM Lua compiler encounters an unexpected error
+          }
+        } else if (bridgeEngine === 'oxyfuscator') {
+          try {
+            const oxyRes = obfuscateOxy(bridgeSource, {
+              preset: 'maximum',
+              seed: randomSeed32(),
+              enableAntiTamper: true,
+            });
+            output = oxyRes.code;
+          } catch {
+            // Fall back to AZT VM if unexpected error occurs
+          }
+        }
+        if (!output) {
+          const aztResult = AZTObfuscator.obfuscate(bridgeSource, {
+            seed: randomSeed32(),
+            enableAntiTamper: true,
+            enableAntiHook: true,
+            enableAntiDump: true,
+          });
+          output = aztResult.code;
+        }
+
+        const built: AuthBridgeEntry = {
+          code: output,
+          etag: computePayloadEtag(`bridge:${cacheKey}`, output),
+          brotli: null,
+          gzip: null,
+        };
+        if (authBridgeCache.size >= MAX_AUTH_BRIDGE_CACHE_ENTRIES) {
+          const firstKey = authBridgeCache.keys().next().value;
+          if (firstKey) authBridgeCache.delete(firstKey);
+        }
+        authBridgeCache.set(cacheKey, built);
+        return built;
+      })();
+      inFlightAuthBridges.set(cacheKey, pending);
+    }
+
+    try {
+      entry = await pending;
+    } finally {
+      inFlightAuthBridges.delete(cacheKey);
+    }
+  }
+
+  const cachedEntry = entry;
+  return {
+    code: cachedEntry.code,
+    etag: cachedEntry.etag,
+    getBrotli: () => {
+      if (!cachedEntry.brotli) {
+        cachedEntry.brotli = compressBrotliFast(cachedEntry.code);
+      }
+      return cachedEntry.brotli;
+    },
+    getGzip: () => {
+      if (!cachedEntry.gzip) {
+        cachedEntry.gzip = compressGzipFast(cachedEntry.code);
+      }
+      return cachedEntry.gzip;
+    },
+  };
+}
+
 export async function buildProtectedAuthBridgeForEngine(params: {
   origin: string;
   scriptId: string;
   engine?: HostedObfuscatorEngine;
 }): Promise<string> {
-  const bridgeSource = buildProtectedAuthBridgeLuaSource(params);
-  if (params.engine === 'catph') {
-    try {
-      const catphRes = await runCatphObfuscate({
-        source: bridgeSource,
-        seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
-      });
-      return catphRes.code;
-    } catch {
-      // Fall back to AZT VM if WASM Lua compiler encounters an unexpected error
-    }
-  }
-
-  const aztResult = AZTObfuscator.obfuscate(bridgeSource, {
-    seed: randomSeed32(),
-    enableAntiTamper: true,
-    enableAntiHook: true,
-    enableAntiDump: true,
-  });
-  return aztResult.code;
+  const payload = await getProtectedAuthBridgePayload(params);
+  return payload.code;
 }
 
-export async function buildFullObfuscatedScriptForEngine(params: {
+async function compileHostedScriptUncached(params: {
   scriptId: string;
   scriptName: string;
   source: string;
   keyLabel?: string;
-  engine?: HostedObfuscatorEngine;
+  engine: HostedObfuscatorEngine;
 }): Promise<string> {
+  const inputBytes = Buffer.byteLength(params.source, 'utf8');
+  if (params.engine === 'oxyfuscator') {
+    if (inputBytes <= MAX_OXY_AST_BYTES) {
+      try {
+        const oxyResult = obfuscateOxy(params.source, {
+          preset: 'maximum',
+          seed: randomSeed32(),
+          enableAntiTamper: true,
+        });
+        return oxyResult.code;
+      } catch {
+        return buildStreamingFallbackWrapper({
+          scriptId: params.scriptId,
+          scriptName: params.scriptName,
+          source: params.source,
+          keyLabel: params.keyLabel,
+          reasonNote: 'Streaming Fallback Payload for Extended Syntax',
+        });
+      }
+    }
+
+    return buildStreamingFallbackWrapper({
+      scriptId: params.scriptId,
+      scriptName: params.scriptName,
+      source: params.source,
+      keyLabel: params.keyLabel,
+      reasonNote: 'High-Speed Streaming Output (>350 KB)',
+    });
+  }
+
+  if (params.engine === 'mercury') {
+    if (inputBytes <= MAX_MERCURY_BYTES) {
+      const mercuryResult = await runMercuryObfuscate({
+        source: params.source,
+        preset: 'maximum',
+        target: 'roblox',
+      });
+      return mercuryResult.code;
+    }
+
+    return buildStreamingFallbackWrapper({
+      scriptId: params.scriptId,
+      scriptName: params.scriptName,
+      source: params.source,
+      keyLabel: params.keyLabel,
+      reasonNote: 'High-Speed Streaming Output (>450 KB)',
+    });
+  }
+
   if (params.engine === 'catph') {
-    if (Buffer.byteLength(params.source, 'utf8') <= MAX_CATPH_AST_BYTES) {
+    if (inputBytes <= MAX_CATPH_AST_BYTES) {
       try {
         const catphResult = await runCatphObfuscate({
           source: params.source,
@@ -403,11 +729,11 @@ export async function buildFullObfuscatedScriptForEngine(params: {
       scriptName: params.scriptName,
       source: params.source,
       keyLabel: params.keyLabel,
-      reasonNote: 'Large Payload Streaming Output (>1.5 MB)',
+      reasonNote: 'High-Speed Streaming Output (>250 KB)',
     });
   }
 
-  if (Buffer.byteLength(params.source, 'utf8') <= MAX_AZT_AST_BYTES) {
+  if (inputBytes <= MAX_AZT_AST_BYTES) {
     try {
       const aztResult = AZTObfuscator.obfuscate(params.source, {
         seed: randomSeed32(),
@@ -432,11 +758,150 @@ export async function buildFullObfuscatedScriptForEngine(params: {
     scriptName: params.scriptName,
     source: params.source,
     keyLabel: params.keyLabel,
-    reasonNote: 'Large Payload Streaming Output (>2 MB)',
+    reasonNote: 'High-Speed Streaming Output (>350 KB)',
   });
 }
 
-export type StandaloneObfuscatorEngine = 'catph' | 'azt' | 'streaming';
+function createCompiledDeliveryResult(
+  cacheKey: string,
+  entry: CompiledMemoryEntry
+): { code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer } {
+  return {
+    code: entry.code,
+    etag: entry.etag,
+    getBrotli: () => {
+      if (!entry.brotli) {
+        const compressed = compressBrotliFast(entry.code);
+        entry.brotli = compressed;
+        if (compiledMemoryCache.has(cacheKey)) {
+          attachLazyCompressedSize(entry, compressed.byteLength);
+        }
+      }
+      return entry.brotli;
+    },
+    getGzip: () => {
+      if (!entry.gzip) {
+        const compressed = compressGzipFast(entry.code);
+        entry.gzip = compressed;
+        if (compiledMemoryCache.has(cacheKey)) {
+          attachLazyCompressedSize(entry, compressed.byteLength);
+        }
+      }
+      return entry.gzip;
+    },
+  };
+}
+
+export async function getOrCompileHostedScript(params: {
+  scriptId: string;
+  scriptName: string;
+  source: string;
+  sha256?: string;
+  keyLabel?: string;
+  engine?: HostedObfuscatorEngine;
+}): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
+  const engine: HostedObfuscatorEngine = normalizeHostedEngine(params.engine);
+  const sha =
+    params.sha256 || crypto.createHash('sha256').update(params.source, 'utf8').digest('hex');
+  const cacheKey = `${params.scriptId}:${engine}:${sha.slice(0, 16)}`;
+
+  const memHit = compiledMemoryCache.get(cacheKey);
+  if (memHit) {
+    // Refresh LRU position
+    compiledMemoryCache.delete(cacheKey);
+    compiledMemoryCache.set(cacheKey, memHit);
+    return createCompiledDeliveryResult(cacheKey, memHit);
+  }
+
+  const diskPath = getCompiledDiskPath(params.scriptId, engine, sha);
+  try {
+    const diskCode = await fs.promises.readFile(diskPath, 'utf8');
+    if (diskCode.length > 0) {
+      const entry = setMemoryCacheEntry(cacheKey, diskCode, cacheKey);
+      return createCompiledDeliveryResult(cacheKey, entry);
+    }
+  } catch {
+    // Not on disk or unreadable — compile below
+  }
+
+  let pending = inFlightCompiles.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      const compiled = await compileHostedScriptUncached({
+        scriptId: params.scriptId,
+        scriptName: params.scriptName,
+        source: params.source,
+        keyLabel: params.keyLabel,
+        engine,
+      });
+      setMemoryCacheEntry(cacheKey, compiled, cacheKey);
+      // Persist compiled payload to disk asynchronously without blocking Lua delivery
+      void (async () => {
+        try {
+          await fs.promises.mkdir(COMPILED_CACHE_DIR, { recursive: true });
+          const tmpPath = `${diskPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+          await fs.promises.writeFile(tmpPath, compiled, 'utf8');
+          await fs.promises.rename(tmpPath, diskPath);
+        } catch {
+          // Non-fatal if cache write fails
+        }
+      })();
+      return compiled;
+    })();
+    inFlightCompiles.set(cacheKey, pending);
+  }
+
+  let code: string;
+  try {
+    code = await pending;
+  } finally {
+    inFlightCompiles.delete(cacheKey);
+  }
+
+  const hit = compiledMemoryCache.get(cacheKey);
+  if (hit) {
+    return createCompiledDeliveryResult(cacheKey, hit);
+  }
+
+  const fallbackEtag = computePayloadEtag(cacheKey, code);
+  return {
+    code,
+    etag: fallbackEtag,
+    getBrotli: () => compressBrotliFast(code),
+    getGzip: () => compressGzipFast(code),
+  };
+}
+
+export function prewarmHostedScript(params: {
+  scriptId: string;
+  scriptName: string;
+  source: string;
+  sha256?: string;
+  engine?: HostedObfuscatorEngine;
+}): void {
+  setImmediate(() => {
+    void getOrCompileHostedScript(params).catch(() => {});
+  });
+}
+
+export async function buildFullObfuscatedScriptForEngine(params: {
+  scriptId: string;
+  scriptName: string;
+  source: string;
+  sha256?: string;
+  keyLabel?: string;
+  engine?: HostedObfuscatorEngine;
+}): Promise<string> {
+  const { code } = await getOrCompileHostedScript(params);
+  return code;
+}
+
+export type StandaloneObfuscatorEngine =
+  | 'catph'
+  | 'azt'
+  | 'mercury'
+  | 'oxyfuscator'
+  | 'streaming';
 
 export interface StandaloneObfuscateResult {
   engine: StandaloneObfuscatorEngine;
@@ -461,6 +926,9 @@ export async function obfuscateLuaStandaloneAsync(params: {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  mercuryPreset?: MercuryPreset;
+  mercuryTarget?: MercuryTarget;
+  oxyPreset?: OxyPresetName;
 }): Promise<StandaloneObfuscateResult> {
   const startMs = Date.now();
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
@@ -473,18 +941,66 @@ export async function obfuscateLuaStandaloneAsync(params: {
   const enableAntiHook = params.enableAntiHook ?? true;
   const enableAntiDump = params.enableAntiDump ?? true;
 
+  if (requestedEngine === 'mercury') {
+    if (inputBytes > MAX_MERCURY_BYTES) {
+      const wrapped = buildStreamingFallbackWrapper({
+        scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
+        scriptName: 'Obfuscated Script',
+        source: params.source,
+        reasonNote: 'High-Speed Streaming Wrapper (>450 KB)',
+        watermarkComment: '-- protected by keystone Lua',
+      });
+      return {
+        engine: 'streaming',
+        engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
+        code: wrapped,
+        elapsedMs: Math.max(1, Date.now() - startMs),
+        inputBytes,
+        outputBytes: Buffer.byteLength(wrapped, 'utf8'),
+        stats: {
+          tokenCount: 0,
+          statementCount: 0,
+          constantPoolSize: 0,
+          irInstructionCount: 0,
+          payloadLength: inputBytes,
+        },
+      };
+    }
+
+    const mercuryRes = await runMercuryObfuscate({
+      source: params.source,
+      preset: normalizeMercuryPreset(params.mercuryPreset),
+      target: normalizeMercuryTarget(params.mercuryTarget),
+    });
+    return {
+      engine: 'mercury',
+      engineLabel: `Mercury (${mercuryRes.preset}, ${mercuryRes.target})`,
+      code: mercuryRes.code,
+      elapsedMs: mercuryRes.durationMs,
+      inputBytes,
+      outputBytes: mercuryRes.outputBytes,
+      stats: {
+        tokenCount: 0,
+        statementCount: 0,
+        constantPoolSize: 0,
+        irInstructionCount: 0,
+        payloadLength: inputBytes,
+      },
+    };
+  }
+
   if (requestedEngine === 'catph') {
     if (inputBytes > MAX_CATPH_AST_BYTES) {
       const wrapped = buildStreamingFallbackWrapper({
         scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
         scriptName: 'Obfuscated Script',
         source: params.source,
-        reasonNote: 'Large Payload Streaming Wrapper (>1.5 MB)',
+        reasonNote: 'High-Speed Streaming Wrapper (>250 KB)',
         watermarkComment: '-- protected by keystone Lua',
       });
       return {
         engine: 'streaming',
-        engineLabel: 'Streaming XOR + Shuffled Base64',
+        engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
         code: wrapped,
         elapsedMs: Math.max(1, Date.now() - startMs),
         inputBytes,
@@ -508,11 +1024,65 @@ export async function obfuscateLuaStandaloneAsync(params: {
     });
     return {
       engine: 'catph',
-      engineLabel: 'Catph Obfuscator (CustomVM + StringXOR)',
+      engineLabel:
+        catphRes.profile === 'fast'
+          ? 'Catph Obfuscator (Fast VM Profile)'
+          : 'Catph Obfuscator (CustomVM + StringXOR)',
       code: catphRes.code,
       elapsedMs: Math.max(1, Date.now() - startMs),
       inputBytes,
       outputBytes: catphRes.outputBytes,
+      stats: {
+        tokenCount: 0,
+        statementCount: 0,
+        constantPoolSize: 0,
+        irInstructionCount: 0,
+        payloadLength: inputBytes,
+      },
+    };
+  }
+
+  if (requestedEngine === 'oxyfuscator') {
+    const oxyPreset = normalizeOxyPreset(params.oxyPreset);
+    const maxBytes =
+      oxyPreset === 'minimum' || oxyPreset === 'balanced' ? 2 * 1024 * 1024 : MAX_OXY_AST_BYTES;
+    if (inputBytes > maxBytes) {
+      const wrapped = buildStreamingFallbackWrapper({
+        scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
+        scriptName: 'Obfuscated Script',
+        source: params.source,
+        reasonNote: `High-Speed Streaming Wrapper (>${oxyPreset === 'minimum' || oxyPreset === 'balanced' ? '2 MB' : '350 KB'})`,
+        watermarkComment: '-- protected by keystone Lua',
+      });
+      return {
+        engine: 'streaming',
+        engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
+        code: wrapped,
+        elapsedMs: Math.max(1, Date.now() - startMs),
+        inputBytes,
+        outputBytes: Buffer.byteLength(wrapped, 'utf8'),
+        stats: {
+          tokenCount: 0,
+          statementCount: 0,
+          constantPoolSize: 0,
+          irInstructionCount: 0,
+          payloadLength: inputBytes,
+        },
+      };
+    }
+
+    const oxyRes = obfuscateOxy(params.source, {
+      preset: oxyPreset,
+      seed: seedValue,
+      enableAntiTamper,
+    });
+    return {
+      engine: 'oxyfuscator',
+      engineLabel: `Oxyfuscator v0.9 (${oxyRes.preset}, Luau-Patched)`,
+      code: oxyRes.code,
+      elapsedMs: oxyRes.elapsedMs,
+      inputBytes,
+      outputBytes: Buffer.byteLength(oxyRes.code, 'utf8'),
       stats: {
         tokenCount: 0,
         statementCount: 0,
@@ -556,13 +1126,13 @@ function obfuscateLuaStandaloneSync(params: {
       source: params.source,
       reasonNote:
         inputBytes > MAX_AZT_AST_BYTES
-          ? 'Large Payload Streaming Wrapper (>2 MB)'
-          : 'Streaming XOR + Shuffled Base64',
+          ? 'High-Speed Streaming Wrapper (>350 KB)'
+          : 'High-Speed Streaming XOR + Shuffled Base64',
       watermarkComment: '-- protected by keystone Lua',
     });
     return {
       engine: 'streaming',
-      engineLabel: 'Streaming XOR + Shuffled Base64',
+      engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
       code: wrapped,
       elapsedMs: Math.max(1, Date.now() - startMs),
       inputBytes,

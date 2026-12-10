@@ -3,8 +3,11 @@ import type {
   AuthKeyItem,
   HostedObfuscatorEngine,
   LayerSimulationResult,
+  MercuryPreset,
+  MercuryTarget,
   ObfuscateResult,
   ObfuscatorEngine,
+  OxyPreset,
   ScriptItem,
   UserProfile,
 } from './types';
@@ -36,39 +39,123 @@ async function readJsonSafe<T>(res: Response): Promise<T> {
   }
 }
 
+const AUTH_SESSION_STORAGE_KEY = 'ks_auth_session_v1';
+
 export interface AuthSessionResponse {
   token: string;
   expiresAt: string;
   profile: UserProfile;
 }
 
+export function savePersistedAuthSession(session: AuthSessionResponse): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota or sandbox restriction errors
+  }
+}
+
+export function loadPersistedAuthSession(): AuthSessionResponse | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthSessionResponse;
+    if (!parsed?.token || !parsed?.profile?.uid || !parsed?.expiresAt) {
+      return null;
+    }
+    const expMs = new Date(parsed.expiresAt).getTime();
+    if (!Number.isFinite(expMs) || expMs - Date.now() < 60_000) {
+      window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistedAuthSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+async function fetchJsonWithRetry<T>(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  maxRetries = 2
+): Promise<{ res: Response; data: T }> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(input, init);
+      if (isTransientHttpStatus(res.status) && attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        continue;
+      }
+      const data = await readJsonSafe<T>(res);
+      return { res, data };
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : '';
+      const retryable =
+        err instanceof TypeError ||
+        msg.includes('HTML page') ||
+        msg.includes('Empty response');
+      if (retryable && attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Request failed');
+}
+
 export async function exchangeFirebaseIdToken(idToken: string): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/firebase-session', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken }),
-  });
-  const data = await readJsonSafe<AuthSessionResponse & { error?: string }>(res);
+  const { res, data } = await fetchJsonWithRetry<AuthSessionResponse & { error?: string }>(
+    '/api/auth/firebase-session',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    }
+  );
   if (!res.ok || !data.token || !data.profile) {
     throw new Error(data.error || 'Failed to verify Google/Firebase session');
   }
-  return { token: data.token, expiresAt: data.expiresAt, profile: data.profile };
+  const session = { token: data.token, expiresAt: data.expiresAt, profile: data.profile };
+  savePersistedAuthSession(session);
+  return session;
 }
 
 export async function loginWithPassword(
   email: string,
   password: string
 ): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/password-login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  const data = await readJsonSafe<AuthSessionResponse & { error?: string }>(res);
+  const { res, data } = await fetchJsonWithRetry<AuthSessionResponse & { error?: string }>(
+    '/api/auth/password-login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    }
+  );
   if (!res.ok || !data.token || !data.profile) {
     throw new Error(data.error || 'Invalid email or password');
   }
-  return { token: data.token, expiresAt: data.expiresAt, profile: data.profile };
+  const session = { token: data.token, expiresAt: data.expiresAt, profile: data.profile };
+  savePersistedAuthSession(session);
+  return session;
 }
 
 export async function registerWithPassword(
@@ -76,21 +163,27 @@ export async function registerWithPassword(
   email: string,
   password: string
 ): Promise<AuthSessionResponse> {
-  const res = await fetch('/api/auth/password-register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ displayName, email, password }),
-  });
-  const data = await readJsonSafe<AuthSessionResponse & { error?: string }>(res);
+  const { res, data } = await fetchJsonWithRetry<AuthSessionResponse & { error?: string }>(
+    '/api/auth/password-register',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName, email, password }),
+    }
+  );
   if (!res.ok || !data.token || !data.profile) {
     throw new Error(data.error || 'Failed to register account');
   }
-  return { token: data.token, expiresAt: data.expiresAt, profile: data.profile };
+  const session = { token: data.token, expiresAt: data.expiresAt, profile: data.profile };
+  savePersistedAuthSession(session);
+  return session;
 }
 
 export async function fetchProfile(token: string): Promise<UserProfile> {
-  const res = await fetch('/api/profile', { headers: authHeaders(token) });
-  const data = await readJsonSafe<{ profile?: UserProfile; error?: string }>(res);
+  const { res, data } = await fetchJsonWithRetry<{ profile?: UserProfile; error?: string }>(
+    '/api/profile',
+    { headers: authHeaders(token) }
+  );
   if (!res.ok || !data.profile) throw new Error(data.error || 'Failed to load profile');
   return data.profile;
 }
@@ -104,12 +197,14 @@ export async function updateProfile(
     newPassword?: string;
   }
 ): Promise<UserProfile> {
-  const res = await fetch('/api/profile', {
-    method: 'PATCH',
-    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify(updates),
-  });
-  const data = await readJsonSafe<{ profile?: UserProfile; error?: string }>(res);
+  const { res, data } = await fetchJsonWithRetry<{ profile?: UserProfile; error?: string }>(
+    '/api/profile',
+    {
+      method: 'PATCH',
+      headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(updates),
+    }
+  );
   if (!res.ok || !data.profile) throw new Error(data.error || 'Failed to update profile');
   return data.profile;
 }
@@ -122,8 +217,10 @@ function authHeaders(token: string, extra?: Record<string, string>): HeadersInit
 }
 
 export async function fetchScripts(token: string): Promise<ScriptItem[]> {
-  const res = await fetch('/api/scripts', { headers: authHeaders(token) });
-  const data = await readJsonSafe<{ scripts?: ScriptItem[]; error?: string }>(res);
+  const { res, data } = await fetchJsonWithRetry<{ scripts?: ScriptItem[]; error?: string }>(
+    '/api/scripts',
+    { headers: authHeaders(token) }
+  );
   if (!res.ok || !data.scripts) throw new Error(data.error || 'Failed to load scripts');
   return data.scripts;
 }
@@ -453,6 +550,8 @@ export async function obfuscateLuaCode(
     enableAntiTamper: boolean;
     enableAntiHook: boolean;
     enableAntiDump: boolean;
+    preset?: MercuryPreset | OxyPreset;
+    target?: MercuryTarget;
   },
   onProgress?: (percent: number, stage: string) => void
 ): Promise<ObfuscateResult> {
@@ -479,6 +578,8 @@ export async function obfuscateLuaCode(
           enableAntiTamper: payload.enableAntiTamper,
           enableAntiHook: payload.enableAntiHook,
           enableAntiDump: payload.enableAntiDump,
+          preset: payload.preset,
+          target: payload.target,
         }),
       });
       const completeData = await readJsonSafe<ObfuscateResult & { error?: string }>(completeRes);
@@ -494,6 +595,8 @@ export async function obfuscateLuaCode(
     form.append('file', payload.file);
     form.append('engine', payload.engine);
     if (payload.seed) form.append('seed', payload.seed);
+    if (payload.preset) form.append('preset', payload.preset);
+    if (payload.target) form.append('target', payload.target);
     form.append('enableAntiTamper', String(payload.enableAntiTamper));
     form.append('enableAntiHook', String(payload.enableAntiHook));
     form.append('enableAntiDump', String(payload.enableAntiDump));
@@ -530,6 +633,8 @@ export async function obfuscateLuaCode(
         enableAntiTamper: payload.enableAntiTamper,
         enableAntiHook: payload.enableAntiHook,
         enableAntiDump: payload.enableAntiDump,
+        preset: payload.preset,
+        target: payload.target,
       }),
     });
     const completeData = await readJsonSafe<ObfuscateResult & { error?: string }>(completeRes);
@@ -551,6 +656,8 @@ export async function obfuscateLuaCode(
       enableAntiTamper: payload.enableAntiTamper,
       enableAntiHook: payload.enableAntiHook,
       enableAntiDump: payload.enableAntiDump,
+      preset: payload.preset,
+      target: payload.target,
     }),
   });
   const data = await readJsonSafe<ObfuscateResult & { error?: string }>(res);

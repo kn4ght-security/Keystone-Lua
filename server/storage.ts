@@ -1,8 +1,16 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { DATA_DIR } from './config.ts';
 
-export type HostedObfuscatorEngine = 'azt' | 'catph';
+export type HostedObfuscatorEngine = 'azt' | 'catph' | 'mercury' | 'oxyfuscator';
+
+export function normalizeHostedEngine(raw: unknown): HostedObfuscatorEngine {
+  if (raw === 'catph' || raw === 'mercury' || raw === 'azt' || raw === 'oxyfuscator') {
+    return raw;
+  }
+  return 'azt';
+}
 
 export interface ScriptRecord {
   id: string;
@@ -42,7 +50,6 @@ export interface AccessLogEntry {
   timestamp: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
 const FILES_DIR = path.resolve(DATA_DIR, 'files');
 const SCRIPTS_META_PATH = path.resolve(DATA_DIR, 'scripts.json');
 const KEYS_PATH = path.resolve(DATA_DIR, 'keys.json');
@@ -50,6 +57,26 @@ const LOGS_PATH = path.resolve(DATA_DIR, 'logs.json');
 
 export const SCRIPT_ID_REGEX = /^[A-Za-z0-9]{12,32}$/;
 export const MAX_UPLOAD_BYTES = 40 * 1024 * 1024; // 40 MB exact limit
+const MAX_SOURCE_CACHE_BYTES = 32 * 1024 * 1024;
+const FLUSH_DEBOUNCE_MS = 500;
+
+let initialized = false;
+let scriptsList: ScriptRecord[] = [];
+const scriptByIdMap = new Map<string, ScriptRecord>();
+
+let keysList: AuthKeyRecord[] = [];
+const keyByTokenMap = new Map<string, AuthKeyRecord>();
+const keyByIdMap = new Map<string, AuthKeyRecord>();
+
+let logsList: AccessLogEntry[] = [];
+
+const sourceCache = new Map<string, { text: string; bytes: number }>();
+let sourceCacheBytes = 0;
+
+let scriptsDirty = false;
+let keysDirty = false;
+let logsDirty = false;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 function ensureDirs(): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -69,11 +96,131 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
   }
 }
 
-function writeJsonFile(filePath: string, data: unknown): void {
+function writeJsonAtomicSync(filePath: string, data: unknown): void {
   ensureDirs();
   const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmpPath, filePath);
+}
+
+async function writeJsonAtomicAsync(filePath: string, data: unknown): Promise<void> {
+  ensureDirs();
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  await fs.promises.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  await fs.promises.rename(tmpPath, filePath);
+}
+
+function rebuildScriptIndex(): void {
+  scriptByIdMap.clear();
+  for (const s of scriptsList) {
+    scriptByIdMap.set(s.id, s);
+  }
+}
+
+function rebuildKeyIndex(): void {
+  keyByTokenMap.clear();
+  keyByIdMap.clear();
+  for (const k of keysList) {
+    keyByTokenMap.set(k.key, k);
+    keyByIdMap.set(k.id, k);
+  }
+}
+
+function ensureInitialized(): void {
+  if (initialized) return;
+  initialized = true;
+  ensureDirs();
+
+  scriptsList = readJsonFile<ScriptRecord[]>(SCRIPTS_META_PATH, []).map((item) => ({
+    ...item,
+    obfuscatorEngine: normalizeHostedEngine(item.obfuscatorEngine),
+  }));
+  rebuildScriptIndex();
+
+  keysList = readJsonFile<AuthKeyRecord[]>(KEYS_PATH, []);
+  rebuildKeyIndex();
+
+  logsList = readJsonFile<AccessLogEntry[]>(LOGS_PATH, []).slice(0, 150);
+}
+
+function scheduleFlush(): void {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void flushDirtyAsync();
+  }, FLUSH_DEBOUNCE_MS);
+  flushTimer.unref();
+}
+
+async function flushDirtyAsync(): Promise<void> {
+  if (scriptsDirty) {
+    scriptsDirty = false;
+    const snap = [...scriptsList];
+    await writeJsonAtomicAsync(SCRIPTS_META_PATH, snap).catch(() => {
+      scriptsDirty = true;
+    });
+  }
+  if (keysDirty) {
+    keysDirty = false;
+    const snap = [...keysList];
+    await writeJsonAtomicAsync(KEYS_PATH, snap).catch(() => {
+      keysDirty = true;
+    });
+  }
+  if (logsDirty) {
+    logsDirty = false;
+    const snap = [...logsList];
+    await writeJsonAtomicAsync(LOGS_PATH, snap).catch(() => {
+      logsDirty = true;
+    });
+  }
+}
+
+export function flushStorageSync(): void {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (!initialized) return;
+  if (scriptsDirty) {
+    scriptsDirty = false;
+    writeJsonAtomicSync(SCRIPTS_META_PATH, scriptsList);
+  }
+  if (keysDirty) {
+    keysDirty = false;
+    writeJsonAtomicSync(KEYS_PATH, keysList);
+  }
+  if (logsDirty) {
+    logsDirty = false;
+    writeJsonAtomicSync(LOGS_PATH, logsList);
+  }
+}
+
+function cacheScriptSource(scriptId: string, text: string): void {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  const existing = sourceCache.get(scriptId);
+  if (existing) {
+    sourceCacheBytes -= existing.bytes;
+    sourceCache.delete(scriptId);
+  }
+  if (bytes > MAX_SOURCE_CACHE_BYTES) return;
+  while (sourceCacheBytes + bytes > MAX_SOURCE_CACHE_BYTES && sourceCache.size > 0) {
+    const oldestKey = sourceCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = sourceCache.get(oldestKey);
+    sourceCache.delete(oldestKey);
+    if (oldest) sourceCacheBytes -= oldest.bytes;
+  }
+  sourceCache.set(scriptId, { text, bytes });
+  sourceCacheBytes += bytes;
+}
+
+function evictScriptSource(scriptId: string): void {
+  const existing = sourceCache.get(scriptId);
+  if (existing) {
+    sourceCacheBytes = Math.max(0, sourceCacheBytes - existing.bytes);
+    sourceCache.delete(scriptId);
+  }
 }
 
 export function generateRandomScriptId(length = 20): string {
@@ -103,25 +250,35 @@ export function resolveScriptFilePath(scriptId: string): string {
 }
 
 export function listScripts(): ScriptRecord[] {
-  return readJsonFile<ScriptRecord[]>(SCRIPTS_META_PATH, []).map((item) => ({
-    ...item,
-    obfuscatorEngine: item.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
-  }));
+  ensureInitialized();
+  return scriptsList.map((item) => ({ ...item }));
 }
 
 export function getScriptById(scriptId: string): ScriptRecord | undefined {
   if (!SCRIPT_ID_REGEX.test(scriptId)) {
     return undefined;
   }
-  return listScripts().find((item) => item.id === scriptId);
+  ensureInitialized();
+  return scriptByIdMap.get(scriptId);
 }
 
 export function getScriptSource(scriptId: string): string | null {
+  ensureInitialized();
+  const cached = sourceCache.get(scriptId);
+  if (cached) {
+    // Refresh LRU order
+    sourceCache.delete(scriptId);
+    sourceCache.set(scriptId, cached);
+    return cached.text;
+  }
+
   const filePath = resolveScriptFilePath(scriptId);
   if (!fs.existsSync(filePath)) {
     return null;
   }
-  return fs.readFileSync(filePath, 'utf8');
+  const text = fs.readFileSync(filePath, 'utf8');
+  cacheScriptSource(scriptId, text);
+  return text;
 }
 
 export function createScriptRecord(input: {
@@ -140,10 +297,9 @@ export function createScriptRecord(input: {
     throw new Error('Script exceeds 40 MB maximum limit');
   }
 
-  ensureDirs();
+  ensureInitialized();
   let scriptId = generateRandomScriptId(20);
-  const existing = listScripts();
-  while (existing.some((s) => s.id === scriptId)) {
+  while (scriptByIdMap.has(scriptId)) {
     scriptId = generateRandomScriptId(20);
   }
 
@@ -157,7 +313,7 @@ export function createScriptRecord(input: {
     name: input.name,
     description: input.description,
     requireAuth: input.requireAuth,
-    obfuscatorEngine: input.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
+    obfuscatorEngine: normalizeHostedEngine(input.obfuscatorEngine),
     sizeBytes: input.codeBuffer.byteLength,
     sourceType: input.sourceType,
     originalFilename: input.originalFilename,
@@ -168,64 +324,72 @@ export function createScriptRecord(input: {
     blockedCount: 0,
   };
 
-  const updated = [record, ...existing];
-  writeJsonFile(SCRIPTS_META_PATH, updated);
+  scriptsList = [record, ...scriptsList];
+  scriptByIdMap.set(record.id, record);
+  cacheScriptSource(record.id, input.codeBuffer.toString('utf8'));
+  scriptsDirty = false;
+  writeJsonAtomicSync(SCRIPTS_META_PATH, scriptsList);
   return record;
 }
 
 export function updateScriptAuthMode(scriptId: string, requireAuth: boolean): ScriptRecord | null {
-  const scripts = listScripts();
-  const idx = scripts.findIndex((s) => s.id === scriptId);
-  if (idx === -1) return null;
-  scripts[idx] = {
-    ...scripts[idx],
-    requireAuth,
-    updatedAt: new Date().toISOString(),
-  };
-  writeJsonFile(SCRIPTS_META_PATH, scripts);
-  return scripts[idx];
+  return updateScriptSettings(scriptId, { requireAuth });
 }
 
 export function updateScriptSettings(
   scriptId: string,
   updates: { requireAuth?: boolean; obfuscatorEngine?: HostedObfuscatorEngine }
 ): ScriptRecord | null {
-  const scripts = listScripts();
-  const idx = scripts.findIndex((s) => s.id === scriptId);
+  ensureInitialized();
+  const idx = scriptsList.findIndex((s) => s.id === scriptId);
   if (idx === -1) return null;
-  scripts[idx] = {
-    ...scripts[idx],
+  const next: ScriptRecord = {
+    ...scriptsList[idx],
     ...(typeof updates.requireAuth === 'boolean' ? { requireAuth: updates.requireAuth } : {}),
-    ...(updates.obfuscatorEngine === 'azt' || updates.obfuscatorEngine === 'catph'
+    ...(updates.obfuscatorEngine === 'azt' ||
+    updates.obfuscatorEngine === 'catph' ||
+    updates.obfuscatorEngine === 'mercury' ||
+    updates.obfuscatorEngine === 'oxyfuscator'
       ? { obfuscatorEngine: updates.obfuscatorEngine }
       : {}),
     updatedAt: new Date().toISOString(),
   };
-  writeJsonFile(SCRIPTS_META_PATH, scripts);
-  return scripts[idx];
+  scriptsList[idx] = next;
+  scriptByIdMap.set(next.id, next);
+  scriptsDirty = false;
+  writeJsonAtomicSync(SCRIPTS_META_PATH, scriptsList);
+  return next;
 }
 
-export function incrementScriptCounter(scriptId: string, field: 'execCount' | 'blockedCount'): void {
-  const scripts = listScripts();
-  const idx = scripts.findIndex((s) => s.id === scriptId);
-  if (idx === -1) return;
-  scripts[idx] = {
-    ...scripts[idx],
-    [field]: scripts[idx][field] + 1,
-  };
-  writeJsonFile(SCRIPTS_META_PATH, scripts);
+/**
+ * Updates hot-path counters in memory in O(1) and batches disk writes asynchronously
+ * so loader delivery never stalls waiting on disk I/O.
+ */
+export function incrementScriptCounter(
+  scriptId: string,
+  field: 'execCount' | 'blockedCount'
+): void {
+  ensureInitialized();
+  const record = scriptByIdMap.get(scriptId);
+  if (!record) return;
+  record[field] += 1;
+  scriptsDirty = true;
+  scheduleFlush();
 }
 
 export function deleteScriptRecord(scriptId: string): boolean {
   if (!SCRIPT_ID_REGEX.test(scriptId)) {
     return false;
   }
-  const scripts = listScripts();
-  const next = scripts.filter((s) => s.id !== scriptId);
-  if (next.length === scripts.length) {
+  ensureInitialized();
+  if (!scriptByIdMap.has(scriptId)) {
     return false;
   }
-  writeJsonFile(SCRIPTS_META_PATH, next);
+  scriptsList = scriptsList.filter((s) => s.id !== scriptId);
+  scriptByIdMap.delete(scriptId);
+  evictScriptSource(scriptId);
+  scriptsDirty = false;
+  writeJsonAtomicSync(SCRIPTS_META_PATH, scriptsList);
 
   try {
     const filePath = resolveScriptFilePath(scriptId);
@@ -260,16 +424,16 @@ export function restoreScriptRecord(input: {
     return null;
   }
 
-  ensureDirs();
+  ensureInitialized();
   const filePath = resolveScriptFilePath(input.id);
   if (!fs.existsSync(filePath)) {
     fs.writeFileSync(filePath, codeBuffer);
   }
+  cacheScriptSource(input.id, input.sourceCode);
 
-  const existing = listScripts();
-  const found = existing.find((s) => s.id === input.id);
-  if (found) {
-    return found;
+  const existing = scriptByIdMap.get(input.id);
+  if (existing) {
+    return existing;
   }
 
   const record: ScriptRecord = {
@@ -277,24 +441,27 @@ export function restoreScriptRecord(input: {
     name: input.name.slice(0, 100),
     description: input.description.slice(0, 1000),
     requireAuth: Boolean(input.requireAuth),
-    obfuscatorEngine: input.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
+    obfuscatorEngine: normalizeHostedEngine(input.obfuscatorEngine),
     sizeBytes: codeBuffer.byteLength,
     sourceType: input.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
     originalFilename: input.originalFilename ? input.originalFilename.slice(0, 120) : null,
-    sha256:
-      input.sha256 || crypto.createHash('sha256').update(codeBuffer).digest('hex'),
+    sha256: input.sha256 || crypto.createHash('sha256').update(codeBuffer).digest('hex'),
     createdAt: input.createdAt || new Date().toISOString(),
     updatedAt: input.updatedAt || new Date().toISOString(),
     execCount: 0,
     blockedCount: 0,
   };
 
-  writeJsonFile(SCRIPTS_META_PATH, [record, ...existing]);
+  scriptsList = [record, ...scriptsList];
+  scriptByIdMap.set(record.id, record);
+  scriptsDirty = false;
+  writeJsonAtomicSync(SCRIPTS_META_PATH, scriptsList);
   return record;
 }
 
 export function listKeys(): AuthKeyRecord[] {
-  return readJsonFile<AuthKeyRecord[]>(KEYS_PATH, []);
+  ensureInitialized();
+  return keysList.map((k) => ({ ...k }));
 }
 
 export function createAuthKey(input: {
@@ -302,7 +469,7 @@ export function createAuthKey(input: {
   scriptId: string | 'ALL';
   expiresInDays: number | null;
 }): AuthKeyRecord {
-  const keys = listKeys();
+  ensureInitialized();
   const now = new Date();
   const expiresAt =
     input.expiresInDays && input.expiresInDays > 0
@@ -322,33 +489,43 @@ export function createAuthKey(input: {
     uses: 0,
   };
 
-  writeJsonFile(KEYS_PATH, [record, ...keys]);
+  keysList = [record, ...keysList];
+  keyByIdMap.set(record.id, record);
+  keyByTokenMap.set(record.key, record);
+  keysDirty = false;
+  writeJsonAtomicSync(KEYS_PATH, keysList);
   return record;
 }
 
 export function toggleKeyActive(keyId: string, active: boolean): AuthKeyRecord | null {
-  const keys = listKeys();
-  const idx = keys.findIndex((k) => k.id === keyId);
-  if (idx === -1) return null;
-  keys[idx] = { ...keys[idx], active };
-  writeJsonFile(KEYS_PATH, keys);
-  return keys[idx];
+  ensureInitialized();
+  const existing = keyByIdMap.get(keyId);
+  if (!existing) return null;
+  existing.active = active;
+  keysDirty = false;
+  writeJsonAtomicSync(KEYS_PATH, keysList);
+  return { ...existing };
 }
 
 export function resetKeyHwid(keyId: string): AuthKeyRecord | null {
-  const keys = listKeys();
-  const idx = keys.findIndex((k) => k.id === keyId);
-  if (idx === -1) return null;
-  keys[idx] = { ...keys[idx], hwid: null };
-  writeJsonFile(KEYS_PATH, keys);
-  return keys[idx];
+  ensureInitialized();
+  const existing = keyByIdMap.get(keyId);
+  if (!existing) return null;
+  existing.hwid = null;
+  keysDirty = false;
+  writeJsonAtomicSync(KEYS_PATH, keysList);
+  return { ...existing };
 }
 
 export function deleteKeyRecord(keyId: string): boolean {
-  const keys = listKeys();
-  const next = keys.filter((k) => k.id !== keyId);
-  if (next.length === keys.length) return false;
-  writeJsonFile(KEYS_PATH, next);
+  ensureInitialized();
+  const existing = keyByIdMap.get(keyId);
+  if (!existing) return false;
+  keysList = keysList.filter((k) => k.id !== keyId);
+  keyByIdMap.delete(keyId);
+  keyByTokenMap.delete(existing.key);
+  keysDirty = false;
+  writeJsonAtomicSync(KEYS_PATH, keysList);
   return true;
 }
 
@@ -367,10 +544,10 @@ export function restoreAuthKeyRecord(input: {
   if (!input.id || !input.key || !input.label) {
     return null;
   }
-  const keys = listKeys();
-  const found = keys.find((k) => k.id === input.id || k.key === input.key);
-  if (found) {
-    return found;
+  ensureInitialized();
+  const existing = keyByIdMap.get(input.id) || keyByTokenMap.get(input.key);
+  if (existing) {
+    return existing;
   }
   const record: AuthKeyRecord = {
     id: input.id.slice(0, 64),
@@ -384,7 +561,11 @@ export function restoreAuthKeyRecord(input: {
     lastUsedAt: input.lastUsedAt || null,
     uses: typeof input.uses === 'number' && input.uses >= 0 ? Math.floor(input.uses) : 0,
   };
-  writeJsonFile(KEYS_PATH, [record, ...keys]);
+  keysList = [record, ...keysList];
+  keyByIdMap.set(record.id, record);
+  keyByTokenMap.set(record.key, record);
+  keysDirty = false;
+  writeJsonAtomicSync(KEYS_PATH, keysList);
   return record;
 }
 
@@ -397,14 +578,13 @@ export function verifyLuaAuthKey(
     return { valid: false, reason: 'Missing authentication key (script_key)' };
   }
 
+  ensureInitialized();
   const normalizedKey = providedKey.trim();
-  const keys = listKeys();
-  const idx = keys.findIndex((k) => k.key === normalizedKey);
-  if (idx === -1) {
+  const record = keyByTokenMap.get(normalizedKey);
+  if (!record) {
     return { valid: false, reason: 'Invalid or unrecognized script_key' };
   }
 
-  const record = keys[idx];
   if (!record.active) {
     return { valid: false, reason: 'Authentication key has been revoked' };
   }
@@ -422,31 +602,37 @@ export function verifyLuaAuthKey(
     return { valid: false, reason: 'HWID mismatch — key is bound to another device' };
   }
 
-  // Bind HWID on first authenticated execution if provided
-  const updatedHwid = record.hwid || (cleanHwid ? cleanHwid : null);
-  keys[idx] = {
-    ...record,
-    hwid: updatedHwid,
-    lastUsedAt: new Date().toISOString(),
-    uses: record.uses + 1,
-  };
-  writeJsonFile(KEYS_PATH, keys);
-  return { valid: true, reason: 'Authenticated', keyRecord: keys[idx] };
+  const isFirstHwidBind = !record.hwid && Boolean(cleanHwid);
+  record.hwid = record.hwid || (cleanHwid ? cleanHwid : null);
+  record.lastUsedAt = new Date().toISOString();
+  record.uses += 1;
+
+  if (isFirstHwidBind) {
+    keysDirty = false;
+    writeJsonAtomicSync(KEYS_PATH, keysList);
+  } else {
+    keysDirty = true;
+    scheduleFlush();
+  }
+
+  return { valid: true, reason: 'Authenticated', keyRecord: { ...record } };
 }
 
 export function appendAccessLog(entry: Omit<AccessLogEntry, 'id' | 'timestamp'>): void {
-  const logs = readJsonFile<AccessLogEntry[]>(LOGS_PATH, []);
-  const next: AccessLogEntry[] = [
+  ensureInitialized();
+  logsList = [
     {
       id: crypto.randomBytes(6).toString('hex'),
       timestamp: new Date().toISOString(),
       ...entry,
     },
-    ...logs,
+    ...logsList,
   ].slice(0, 150);
-  writeJsonFile(LOGS_PATH, next);
+  logsDirty = true;
+  scheduleFlush();
 }
 
 export function listAccessLogs(): AccessLogEntry[] {
-  return readJsonFile<AccessLogEntry[]>(LOGS_PATH, []);
+  ensureInitialized();
+  return [...logsList];
 }

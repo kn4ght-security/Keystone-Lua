@@ -9,6 +9,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  Scale,
   ScrollText,
   Search,
   Shield,
@@ -20,12 +21,15 @@ import {
 } from 'lucide-react';
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  clearPersistedAuthSession,
   deleteScript,
   exchangeFirebaseIdToken,
   fetchAccessLogs,
   fetchKeys,
+  fetchProfile,
   fetchScripts,
   formatBytes,
+  loadPersistedAuthSession,
   restoreWorkspaceRecords,
   toggleScriptAuth,
   type AuthSessionResponse,
@@ -33,18 +37,20 @@ import {
 import { AuthScreen } from './components/AuthScreen';
 import { CreateLoadstringPanel } from './components/CreateLoadstringPanel';
 import { KeysManagerPanel } from './components/KeysManagerPanel';
+import { LegalAndInfoPage, type LegalSection } from './components/LegalAndInfoPage';
 import { ObfuscatorPanel } from './components/ObfuscatorPanel';
 import { ProfilePanel } from './components/ProfilePanel';
 import { ProtectionInspector } from './components/ProtectionInspector';
 import {
   auth,
   deleteScriptFromFirestore,
+  ensureAuthPersistence,
   loadUserAuthKeysFromFirestore,
   loadUserScriptsFromFirestore,
   saveAuthKeyToFirestore,
   saveScriptToFirestore,
   signOutFirebase,
-  syncFirebaseProfileToFirestore,
+  syncFirebaseProfileToFirestoreSafe,
   updateScriptAuthInFirestore,
 } from './firebase';
 import type { AccessLogItem, ActiveView, AuthKeyItem, ScriptItem, UserProfile } from './types';
@@ -93,13 +99,30 @@ class WorkspaceErrorBoundary extends Component<{ children: ReactNode }, ErrorBou
   }
 }
 
+function detectInitialLegalSection(): LegalSection | null {
+  if (typeof window === 'undefined') return null;
+  const raw = `${window.location.pathname}${window.location.hash}`.toLowerCase();
+  if (raw.includes('how-to-use') || raw.includes('guide')) return 'how-to-use';
+  if (raw.includes('how-it-works') || raw.includes('purpose')) return 'how-it-works';
+  if (raw.includes('terms')) return 'terms';
+  if (raw.includes('privacy')) return 'privacy';
+  if (raw.includes('faq')) return 'faq';
+  return null;
+}
+
 function WorkspaceApp() {
-  const [token, setToken] = useState<string | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [authChecking, setAuthChecking] = useState(true);
+  const initialLegal = detectInitialLegalSection();
+  const initialPersistedSession = loadPersistedAuthSession();
+  const [token, setToken] = useState<string | null>(initialPersistedSession?.token ?? null);
+  const [profile, setProfile] = useState<UserProfile | null>(
+    initialPersistedSession?.profile ?? null
+  );
+  const [authChecking, setAuthChecking] = useState(!initialPersistedSession);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<ActiveView>('create');
+  const [activeView, setActiveView] = useState<ActiveView>(initialLegal ? 'legal' : 'create');
+  const [legalSection, setLegalSection] = useState<LegalSection>(initialLegal || 'how-it-works');
+  const [guestLegalSection, setGuestLegalSection] = useState<LegalSection | null>(initialLegal);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [scripts, setScripts] = useState<ScriptItem[]>([]);
@@ -114,8 +137,10 @@ function WorkspaceApp() {
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedScriptId, setCopiedScriptId] = useState<string | null>(null);
 
-  const activeUidRef = useRef<string | null>(null);
+  const activeUidRef = useRef<string | null>(initialPersistedSession?.profile.uid ?? null);
   const authFlowActiveRef = useRef(false);
+  const initialSessionLoadedRef = useRef(false);
+  const inFlightExchangeUidRef = useRef<string | null>(null);
 
   const handleAuthBusyChange = useCallback((busy: boolean) => {
     authFlowActiveRef.current = busy;
@@ -193,7 +218,11 @@ function WorkspaceApp() {
               description: fsItem.description,
               requireAuth: fsItem.requireAuth,
               obfuscatorEngine:
-                fsItem.obfuscatorEngine === 'catph' ? ('catph' as const) : ('azt' as const),
+                fsItem.obfuscatorEngine === 'catph' ||
+                fsItem.obfuscatorEngine === 'mercury' ||
+                fsItem.obfuscatorEngine === 'oxyfuscator'
+                  ? fsItem.obfuscatorEngine
+                  : ('azt' as const),
               sizeBytes: fsItem.sizeBytes,
               sourceType: fsItem.sourceType,
               originalFilename: fsItem.originalFilename || null,
@@ -279,7 +308,9 @@ function WorkspaceApp() {
 
   const handleSignOut = useCallback(async () => {
     activeUidRef.current = null;
-    await signOutFirebase();
+    inFlightExchangeUidRef.current = null;
+    clearPersistedAuthSession();
+    await signOutFirebase().catch(() => {});
     setToken(null);
     setProfile(null);
     setAuthNotice(null);
@@ -293,22 +324,63 @@ function WorkspaceApp() {
   }, []);
 
   useEffect(() => {
+    if (initialSessionLoadedRef.current) return;
+    initialSessionLoadedRef.current = true;
+    const saved = loadPersistedAuthSession();
+    if (!saved) return;
+
+    void (async () => {
+      try {
+        const freshProfile = await fetchProfile(saved.token);
+        setProfile(freshProfile);
+        loadWorkspaceData(saved.token);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Authentication required') || msg.includes('401')) {
+          clearPersistedAuthSession();
+          activeUidRef.current = null;
+          setToken(null);
+          setProfile(null);
+        } else {
+          loadWorkspaceData(saved.token);
+        }
+      }
+    })();
+  }, [loadWorkspaceData]);
+
+  useEffect(() => {
+    void ensureAuthPersistence();
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         setAuthChecking(false);
         return;
       }
-      if (authFlowActiveRef.current || activeUidRef.current === fbUser.uid) {
+      if (
+        authFlowActiveRef.current ||
+        activeUidRef.current === fbUser.uid ||
+        inFlightExchangeUidRef.current === fbUser.uid
+      ) {
         setAuthChecking(false);
         return;
       }
+      inFlightExchangeUidRef.current = fbUser.uid;
       try {
-        const idToken = await fbUser.getIdToken();
-        const session = await exchangeFirebaseIdToken(idToken);
-        await syncFirebaseProfileToFirestore(fbUser, session.profile.hasProfilePassword);
+        let session: AuthSessionResponse;
+        try {
+          const idToken = await fbUser.getIdToken();
+          session = await exchangeFirebaseIdToken(idToken);
+        } catch {
+          const refreshedIdToken = await fbUser.getIdToken(true);
+          session = await exchangeFirebaseIdToken(refreshedIdToken);
+        }
+        void syncFirebaseProfileToFirestoreSafe(fbUser, session.profile.hasProfilePassword);
         handleAuthenticated(session);
       } catch {
         setAuthChecking(false);
+      } finally {
+        if (inFlightExchangeUidRef.current === fbUser.uid) {
+          inFlightExchangeUidRef.current = null;
+        }
       }
     });
     return () => unsubscribe();
@@ -320,6 +392,11 @@ function WorkspaceApp() {
     if (token && (view === 'logs' || view === 'vault' || view === 'inspector')) {
       loadWorkspaceData(token);
     }
+  }
+
+  function openLegalSection(section: LegalSection) {
+    setLegalSection(section);
+    switchView('legal');
   }
 
   function handleCopyLoadstring(script: ScriptItem) {
@@ -358,6 +435,7 @@ function WorkspaceApp() {
     keys: 'Lua Auth Keys',
     logs: 'Access Audit Log',
     profile: 'Account Profile',
+    legal: 'Guide, Terms & Privacy',
   };
 
   const navItems: Array<{ id: ActiveView; label: string; icon: typeof FilePlus2 }> = [
@@ -368,6 +446,7 @@ function WorkspaceApp() {
     { id: 'keys', label: 'Auth Keys', icon: KeyRound },
     { id: 'logs', label: 'Access Logs', icon: ScrollText },
     { id: 'profile', label: 'Profile & Password', icon: User },
+    { id: 'legal', label: 'Guide, Terms & Privacy', icon: Scale },
   ];
 
   if (authChecking) {
@@ -383,10 +462,24 @@ function WorkspaceApp() {
   }
 
   if (!token || !profile) {
+    if (guestLegalSection) {
+      return (
+        <div className="min-h-screen bg-[#0B0E14] text-slate-100 py-8 px-4 sm:px-6">
+          <div className="max-w-[980px] mx-auto">
+            <LegalAndInfoPage
+              initialSection={guestLegalSection}
+              backLabel="Back to Sign In"
+              onBack={() => setGuestLegalSection(null)}
+            />
+          </div>
+        </div>
+      );
+    }
     return (
       <AuthScreen
         onAuthenticated={handleAuthenticated}
         onAuthBusyChange={handleAuthBusyChange}
+        onOpenLegal={(section) => setGuestLegalSection(section)}
       />
     );
   }
@@ -982,9 +1075,60 @@ function WorkspaceApp() {
                   }}
                 />
               )}
+
+              {activeView === 'legal' && (
+                <LegalAndInfoPage
+                  initialSection={legalSection}
+                  backLabel="Back to Workspace"
+                  onBack={() => switchView('create')}
+                />
+              )}
             </>
           )}
         </main>
+
+        <footer className="border-t border-[#252E42] bg-[#0F131C] px-4 sm:px-8 py-4">
+          <div className="max-w-[1320px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+            <span>Keystone Lua · Global Protected Script Delivery</span>
+            <nav aria-label="Workspace Legal Links" className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => openLegalSection('how-it-works')}
+                className="hover:text-sky-400 transition-colors"
+              >
+                How It Works
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalSection('how-to-use')}
+                className="hover:text-sky-400 transition-colors"
+              >
+                How to Use
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalSection('terms')}
+                className="hover:text-sky-400 transition-colors"
+              >
+                Terms of Service
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalSection('privacy')}
+                className="hover:text-sky-400 transition-colors"
+              >
+                Privacy Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalSection('faq')}
+                className="hover:text-sky-400 transition-colors"
+              >
+                Security &amp; FAQ
+              </button>
+            </nav>
+          </div>
+        </footer>
       </div>
     </div>
   );

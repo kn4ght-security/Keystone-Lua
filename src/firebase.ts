@@ -2,12 +2,16 @@ import { initializeApp } from 'firebase/app';
 import {
   EmailAuthProvider,
   GoogleAuthProvider,
+  browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  inMemoryPersistence,
   linkWithCredential,
   reauthenticateWithCredential,
   reload,
   sendEmailVerification,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -38,6 +42,28 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let persistenceReadyPromise: Promise<void> | null = null;
+
+export function ensureAuthPersistence(): Promise<void> {
+  if (persistenceReadyPromise) return persistenceReadyPromise;
+  persistenceReadyPromise = (async () => {
+    for (const mode of [
+      browserLocalPersistence,
+      browserSessionPersistence,
+      inMemoryPersistence,
+    ]) {
+      try {
+        await setPersistence(auth, mode);
+        return;
+      } catch {
+        // Try next available persistence mode (handles iframe/privacy restrictions)
+      }
+    }
+  })();
+  return persistenceReadyPromise;
+}
+void ensureAuthPersistence();
 
 export enum OperationType {
   CREATE = 'create',
@@ -189,9 +215,41 @@ export async function syncFirebaseProfileToFirestore(
   return syncPromise;
 }
 
+export async function syncFirebaseProfileToFirestoreSafe(
+  user: User,
+  hasProfilePassword: boolean,
+  overrideDisplayName?: string
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await syncFirebaseProfileToFirestore(user, hasProfilePassword, overrideDisplayName);
+      return true;
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      console.warn('Background Firestore profile sync deferred:', err);
+      return false;
+    }
+  }
+  return false;
+}
+
+let inFlightGooglePopup: Promise<User> | null = null;
+
 export async function signInWithGooglePopup(): Promise<User> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  return credential.user;
+  if (inFlightGooglePopup) {
+    return inFlightGooglePopup;
+  }
+  inFlightGooglePopup = (async () => {
+    await ensureAuthPersistence();
+    const credential = await signInWithPopup(auth, googleProvider);
+    return credential.user;
+  })().finally(() => {
+    inFlightGooglePopup = null;
+  });
+  return inFlightGooglePopup;
 }
 
 export async function firebaseSignUpEmail(
@@ -199,9 +257,14 @@ export async function firebaseSignUpEmail(
   email: string,
   password: string
 ): Promise<{ user: User; verificationSent: boolean }> {
+  await ensureAuthPersistence();
   const credential = await createUserWithEmailAndPassword(auth, email, password);
   if (displayName.trim()) {
-    await updateProfile(credential.user, { displayName: displayName.trim().slice(0, 80) });
+    try {
+      await updateProfile(credential.user, { displayName: displayName.trim().slice(0, 80) });
+    } catch {
+      // Non-fatal; display name also passed directly to Firestore & server profile sync
+    }
   }
   let verificationSent = false;
   try {
@@ -214,6 +277,7 @@ export async function firebaseSignUpEmail(
 }
 
 export async function firebaseSignInEmail(email: string, password: string): Promise<User> {
+  await ensureAuthPersistence();
   const credential = await signInWithEmailAndPassword(auth, email, password);
   return credential.user;
 }
@@ -322,7 +386,12 @@ export async function saveScriptToFirestore(
     name: script.name.slice(0, 100),
     description: (script.description || '').slice(0, 1000),
     requireAuth: Boolean(script.requireAuth),
-    obfuscatorEngine: script.obfuscatorEngine === 'catph' ? 'catph' : 'azt',
+    obfuscatorEngine:
+      script.obfuscatorEngine === 'catph' ||
+      script.obfuscatorEngine === 'mercury' ||
+      script.obfuscatorEngine === 'oxyfuscator'
+        ? script.obfuscatorEngine
+        : 'azt',
     sizeBytes: Math.max(1, Math.min(41_943_040, Math.floor(script.sizeBytes || 1))),
     sourceType: script.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
     originalFilename: (script.originalFilename || '').slice(0, 120),

@@ -163,12 +163,24 @@ export function ProtectionInspector({
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#252E42]">
             <div>
               <h3 className="text-lg font-semibold text-slate-100">
-                Full Obfuscated Script ({activeScript.obfuscatorEngine === 'catph' ? 'Catph' : 'AZT Obfuscator'})
+                Full Obfuscated Script (
+                {activeScript.obfuscatorEngine === 'mercury'
+                  ? 'Mercury'
+                  : activeScript.obfuscatorEngine === 'oxyfuscator'
+                    ? 'Oxyfuscator'
+                    : activeScript.obfuscatorEngine === 'catph'
+                      ? 'Catph'
+                      : 'AZT Obfuscator'}
+                )
               </h3>
               <p className="text-xs text-slate-400 mt-1">
-                {activeScript.obfuscatorEngine === 'catph'
-                  ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
-                  : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
+                {activeScript.obfuscatorEngine === 'mercury'
+                  ? 'Protected link serves the full script compiled directly via the Mercury Obfuscator API (maximum preset, Roblox target).'
+                  : activeScript.obfuscatorEngine === 'oxyfuscator'
+                    ? 'Protected link serves the full script compiled directly with Luau-patched Oxyfuscator (LZ compression, Base85, and Anti-Tamper Guard).'
+                    : activeScript.obfuscatorEngine === 'catph'
+                      ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
+                      : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
               </p>
             </div>
             <button

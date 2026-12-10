@@ -10,12 +10,15 @@ import {
   firebaseSignInEmail,
   firebaseSignUpEmail,
   signInWithGooglePopup,
-  syncFirebaseProfileToFirestore,
+  syncFirebaseProfileToFirestoreSafe,
 } from '../firebase';
+
+import type { LegalSection } from './LegalAndInfoPage';
 
 interface AuthScreenProps {
   onAuthenticated: (session: AuthSessionResponse, notice?: string | null) => void;
   onAuthBusyChange?: (busy: boolean) => void;
+  onOpenLegal?: (section: LegalSection) => void;
 }
 
 function formatAuthError(err: unknown, fallback: string): string {
@@ -58,7 +61,7 @@ function formatAuthError(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProps) {
+export function AuthScreen({ onAuthenticated, onAuthBusyChange, onOpenLegal }: AuthScreenProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -74,7 +77,7 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
       const user = await signInWithGooglePopup();
       const idToken = await user.getIdToken();
       const session = await exchangeFirebaseIdToken(idToken);
-      await syncFirebaseProfileToFirestore(user, session.profile.hasProfilePassword);
+      void syncFirebaseProfileToFirestoreSafe(user, session.profile.hasProfilePassword);
       onAuthenticated(session);
     } catch (err) {
       setErrorMsg(formatAuthError(err, 'Google sign-in failed.'));
@@ -113,7 +116,7 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
           );
           const idToken = await user.getIdToken(true);
           const session = await exchangeFirebaseIdToken(idToken);
-          await syncFirebaseProfileToFirestore(user, true, displayName.trim());
+          void syncFirebaseProfileToFirestoreSafe(user, true, displayName.trim());
           onAuthenticated(
             session,
             verificationSent
@@ -141,7 +144,7 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
         const user = await firebaseSignInEmail(trimmedEmail, password);
         const idToken = await user.getIdToken();
         const session = await exchangeFirebaseIdToken(idToken);
-        await syncFirebaseProfileToFirestore(user, session.profile.hasProfilePassword);
+        void syncFirebaseProfileToFirestoreSafe(user, session.profile.hasProfilePassword);
         onAuthenticated(session);
         return;
       } catch (fbErr) {
@@ -150,6 +153,7 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
           code === 'auth/operation-not-allowed' ||
           code === 'auth/user-not-found' ||
           code === 'auth/invalid-credential' ||
+          code === 'auth/invalid-login-credentials' ||
           code === 'auth/wrong-password';
 
         if (!shouldTryServerPassword) {
@@ -183,15 +187,15 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
               Sign in to your Lua protection vault
             </h1>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Manage 40 MB script uploads, multi-layer Azt VM loadstrings, hardware-bound auth keys,
-              and your creator profile password.
+              Host scripts up to 40 MB with Catph CustomVM and AZT Obfuscator, direct 403 Endpoint
+              protection, global Brotli &amp; Gzip delivery, and hardware-bound <code className="font-mono text-slate-300">script_key</code> licensing.
             </p>
           </div>
 
           <div className="space-y-3 pt-6 border-t border-[#252E42] text-xs text-slate-400">
             <div className="flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>Google login recommended for instant sign-in and verified account status</span>
+              <span>Protected Link = 403 Endpoint = Full Obfuscated Script with zero extra hops</span>
             </div>
             <div className="flex items-start gap-2.5">
               <KeyRound className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
@@ -199,7 +203,7 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
             </div>
             <div className="flex items-start gap-2.5">
               <Mail className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
-              <span>Email verification supported via Firebase Auth for email/password accounts</span>
+              <span>Instant Google sign-in and verified email/password session recovery</span>
             </div>
           </div>
         </div>
@@ -362,6 +366,49 @@ export function AuthScreen({ onAuthenticated, onAuthBusyChange }: AuthScreenProp
           </form>
         </div>
       </div>
+
+      {onOpenLegal && (
+        <footer className="w-full max-w-[920px] mx-auto mt-6 px-1 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+          <span>Keystone Lua · Global Protected Script Delivery</span>
+          <nav aria-label="Documentation and Legal" className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => onOpenLegal('how-it-works')}
+              className="hover:text-sky-400 transition-colors"
+            >
+              How It Works
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLegal('how-to-use')}
+              className="hover:text-sky-400 transition-colors"
+            >
+              How to Use
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLegal('terms')}
+              className="hover:text-sky-400 transition-colors"
+            >
+              Terms of Service
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLegal('privacy')}
+              className="hover:text-sky-400 transition-colors"
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLegal('faq')}
+              className="hover:text-sky-400 transition-colors"
+            >
+              Security &amp; FAQ
+            </button>
+          </nav>
+        </footer>
+      )}
     </div>
   );
 }

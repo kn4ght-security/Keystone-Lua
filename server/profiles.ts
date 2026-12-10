@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { DATA_DIR } from './config.ts';
 
 export type AuthProviderType = 'google' | 'password';
 
@@ -28,24 +29,44 @@ export interface SafeUserProfile {
   updatedAt: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PROFILES_PATH = path.resolve(DATA_DIR, 'profiles.json');
+
+let initialized = false;
+let profilesList: UserProfileRecord[] = [];
+const profileByUidMap = new Map<string, UserProfileRecord>();
+const profileByEmailMap = new Map<string, UserProfileRecord>();
 
 function ensureDataDir(): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-function readProfiles(): UserProfileRecord[] {
-  ensureDataDir();
-  if (!fs.existsSync(PROFILES_PATH)) return [];
-  try {
-    return JSON.parse(fs.readFileSync(PROFILES_PATH, 'utf8')) as UserProfileRecord[];
-  } catch {
-    return [];
+function rebuildProfileIndexes(): void {
+  profileByUidMap.clear();
+  profileByEmailMap.clear();
+  for (const p of profilesList) {
+    profileByUidMap.set(p.uid, p);
+    const normalized = p.email.trim().toLowerCase();
+    if (normalized) {
+      profileByEmailMap.set(normalized, p);
+    }
   }
 }
 
-function writeProfiles(list: UserProfileRecord[]): void {
+function ensureInitialized(): void {
+  if (initialized) return;
+  initialized = true;
+  ensureDataDir();
+  if (fs.existsSync(PROFILES_PATH)) {
+    try {
+      profilesList = JSON.parse(fs.readFileSync(PROFILES_PATH, 'utf8')) as UserProfileRecord[];
+    } catch {
+      profilesList = [];
+    }
+  }
+  rebuildProfileIndexes();
+}
+
+function writeProfilesAtomic(list: UserProfileRecord[]): void {
   ensureDataDir();
   const tmp = `${PROFILES_PATH}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
@@ -89,13 +110,15 @@ export function verifyPassword(password: string, storedHash: string | null): boo
 }
 
 export function getProfileByUid(uid: string): UserProfileRecord | undefined {
-  return readProfiles().find((p) => p.uid === uid);
+  ensureInitialized();
+  return profileByUidMap.get(uid);
 }
 
 export function getProfileByEmail(email: string): UserProfileRecord | undefined {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return undefined;
-  return readProfiles().find((p) => p.email.trim().toLowerCase() === normalized);
+  ensureInitialized();
+  return profileByEmailMap.get(normalized);
 }
 
 export function upsertOAuthProfile(input: {
@@ -106,12 +129,11 @@ export function upsertOAuthProfile(input: {
   provider: AuthProviderType;
   photoURL: string;
 }): UserProfileRecord {
-  const profiles = readProfiles();
+  ensureInitialized();
   const now = new Date().toISOString();
-  const idx = profiles.findIndex((p) => p.uid === input.uid);
+  const existing = profileByUidMap.get(input.uid);
 
-  if (idx !== -1) {
-    const existing = profiles[idx];
+  if (existing) {
     const updated: UserProfileRecord = {
       ...existing,
       displayName: input.displayName || existing.displayName,
@@ -120,8 +142,14 @@ export function upsertOAuthProfile(input: {
       photoURL: input.photoURL || existing.photoURL,
       updatedAt: now,
     };
-    profiles[idx] = updated;
-    writeProfiles(profiles);
+    const idx = profilesList.findIndex((p) => p.uid === input.uid);
+    if (idx !== -1) {
+      profilesList[idx] = updated;
+    } else {
+      profilesList.push(updated);
+    }
+    rebuildProfileIndexes();
+    writeProfilesAtomic(profilesList);
     return updated;
   }
 
@@ -136,8 +164,9 @@ export function upsertOAuthProfile(input: {
     createdAt: now,
     updatedAt: now,
   };
-  profiles.push(created);
-  writeProfiles(profiles);
+  profilesList.push(created);
+  rebuildProfileIndexes();
+  writeProfilesAtomic(profilesList);
   return created;
 }
 
@@ -146,9 +175,9 @@ export function createPasswordAccount(input: {
   email: string;
   password: string;
 }): UserProfileRecord {
-  const profiles = readProfiles();
+  ensureInitialized();
   const normalizedEmail = input.email.trim().toLowerCase();
-  if (profiles.some((p) => p.email.trim().toLowerCase() === normalizedEmail)) {
+  if (profileByEmailMap.has(normalizedEmail)) {
     throw new Error('An account with this email already exists.');
   }
   const now = new Date().toISOString();
@@ -163,8 +192,9 @@ export function createPasswordAccount(input: {
     createdAt: now,
     updatedAt: now,
   };
-  profiles.push(created);
-  writeProfiles(profiles);
+  profilesList.push(created);
+  rebuildProfileIndexes();
+  writeProfilesAtomic(profilesList);
   return created;
 }
 
@@ -177,11 +207,11 @@ export function updateProfileFields(
     newPassword?: string;
   }
 ): UserProfileRecord | null {
-  const profiles = readProfiles();
-  const idx = profiles.findIndex((p) => p.uid === uid);
+  ensureInitialized();
+  const idx = profilesList.findIndex((p) => p.uid === uid);
   if (idx === -1) return null;
 
-  const current = profiles[idx];
+  const current = profilesList[idx];
   const next: UserProfileRecord = {
     ...current,
     displayName:
@@ -199,7 +229,8 @@ export function updateProfileFields(
     updatedAt: new Date().toISOString(),
   };
 
-  profiles[idx] = next;
-  writeProfiles(profiles);
+  profilesList[idx] = next;
+  rebuildProfileIndexes();
+  writeProfilesAtomic(profilesList);
   return next;
 }

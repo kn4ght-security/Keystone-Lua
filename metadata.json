@@ -1,6 +1,6 @@
 {
   "name": "Keystone Lua",
-  "description": "Multi-layer Lua script authentication, obfuscated bootstrapper, and protected loadstring hosting platform.",
+  "description": "High-speed Lua and Luau script protection platform with Catph CustomVM, AZT Obfuscator, direct 403 Endpoint shielding, hardware-bound script_key licensing, and global Brotli/Gzip delivery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

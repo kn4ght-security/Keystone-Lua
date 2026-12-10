@@ -110,8 +110,8 @@
         },
         "obfuscatorEngine": {
           "type": "string",
-          "enum": ["azt", "catph"],
-          "description": "Obfuscator compiler engine used for Layer 2 and Layer 3."
+          "enum": ["azt", "catph", "mercury", "oxyfuscator"],
+          "description": "Obfuscator compiler engine used to build the protected script."
         },
         "sizeBytes": {
           "type": "integer",

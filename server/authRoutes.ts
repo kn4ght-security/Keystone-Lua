@@ -21,23 +21,36 @@ interface SessionClaims {
   nonce: string;
 }
 
+let cachedProjectId: string | null | undefined;
+let cachedAdminAuth: ReturnType<typeof getAuth> | null = null;
+
 function loadFirebaseProjectId(): string | null {
+  if (cachedProjectId !== undefined) return cachedProjectId;
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) return null;
+    if (!fs.existsSync(configPath)) {
+      cachedProjectId = null;
+      return null;
+    }
     const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
-    if (!raw.projectId || raw.projectId === 'remixed-project-id') return null;
-    return raw.projectId;
+    if (!raw.projectId || raw.projectId === 'remixed-project-id') {
+      cachedProjectId = null;
+      return null;
+    }
+    cachedProjectId = raw.projectId;
+    return cachedProjectId;
   } catch {
     return null;
   }
 }
 
 function getFirebaseAdminAuth() {
+  if (cachedAdminAuth) return cachedAdminAuth;
   const projectId = loadFirebaseProjectId();
   if (!projectId) return null;
   const app = getApps().length ? getApp() : initializeApp({ projectId });
-  return getAuth(app);
+  cachedAdminAuth = getAuth(app);
+  return cachedAdminAuth;
 }
 
 function signHmac(secret: string, data: string): string {
@@ -102,6 +115,11 @@ export function registerAuthRoutes(
   secret: string,
   requireAuthMiddleware: (req: AuthedRequest, res: Response, next: NextFunction) => void
 ): void {
+  app.use('/api/auth', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   // 1. Exchange verified Firebase ID Token (Google or Firebase Email/Password) for workspace session
   app.post('/api/auth/firebase-session', async (req, res) => {
     const body = (req.body || {}) as { idToken?: unknown };
@@ -117,8 +135,25 @@ export function registerAuthRoutes(
       return;
     }
 
+    const verifyWithRetry = async () => {
+      try {
+        return await adminAuth.verifyIdToken(idToken);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        const isTransient =
+          msg.includes('network') ||
+          msg.includes('timeout') ||
+          msg.includes('fetch') ||
+          msg.includes('econnreset') ||
+          msg.includes('internal');
+        if (!isTransient) throw firstErr;
+        await new Promise((r) => setTimeout(r, 200));
+        return adminAuth.verifyIdToken(idToken);
+      }
+    };
+
     try {
-      const decoded = await adminAuth.verifyIdToken(idToken);
+      const decoded = await verifyWithRetry();
       const signInProvider = decoded.firebase?.sign_in_provider;
       const provider = signInProvider === 'password' ? 'password' : 'google';
 

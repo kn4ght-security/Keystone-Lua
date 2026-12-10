@@ -1,4 +1,4 @@
-export type HostedObfuscatorEngine = 'azt' | 'catph';
+export type HostedObfuscatorEngine = 'azt' | 'catph' | 'mercury' | 'oxyfuscator';
 
 export interface ScriptItem {
   id: string;
@@ -64,7 +64,10 @@ export interface UserProfile {
   updatedAt: string;
 }
 
-export type ObfuscatorEngine = 'catph' | 'azt' | 'streaming';
+export type ObfuscatorEngine = 'catph' | 'azt' | 'mercury' | 'oxyfuscator' | 'streaming';
+export type MercuryPreset = 'minimum' | 'standard' | 'maximum';
+export type MercuryTarget = 'roblox' | 'luau';
+export type OxyPreset = 'minimum' | 'balanced' | 'maximum' | 'swear';
 
 export interface ObfuscateResult {
   engine: ObfuscatorEngine;
@@ -91,4 +94,5 @@ export type ActiveView =
   | 'inspector'
   | 'keys'
   | 'logs'
-  | 'profile';
+  | 'profile'
+  | 'legal';

@@ -3,7 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { LuaFactory, type LuaEngine } from 'wasmoon';
 
-export const MAX_CATPH_AST_BYTES = 1_500_000; // 1.5 MB threshold for WASM Lua Catph AST + CustomVM
+export const MAX_CATPH_AST_BYTES = 250_000; // 250 KB threshold for Catph CustomVM; larger scripts route to Streaming Engine
+export const CATPH_FAST_PROFILE_BYTES = 16_000; // Above 16 KB uses Fast Catph VM profile (no JunkLevel/NumbersToExpressions bloat)
 
 let cachedModules: Map<string, string> | null = null;
 let sharedEngine: LuaEngine | null = null;
@@ -127,6 +128,33 @@ async function getCatphLuaEngine(): Promise<LuaEngine> {
       })
       return pl:apply(sourceCode, "keystone_script.lua")
     end
+
+    function _G.__catph_obfuscate_fast(sourceCode, seedVal)
+      local pl = Pipeline:fromConfig({
+        LuaVersion = Enums.LuaVersion.LuaU,
+        PrettyPrint = false,
+        Seed = seedVal or 0,
+        NameGenerator = "MangledShuffled",
+        Steps = {
+          { Name = "StringXOR", Settings = {} },
+          { Name = "ConstantArray", Settings = {} },
+          { Name = "AntiDumpConstants", Settings = {} },
+          {
+            Name = "CustomVM",
+            Settings = {
+              Renumber = true,
+              StreamCipher = true,
+              EncryptStrings = true,
+              Flatten = false,
+              MicroOps = false,
+              JunkLevel = 0,
+              Compress = true,
+            },
+          },
+        },
+      })
+      return pl:apply(sourceCode, "keystone_script.lua")
+    end
   `);
 
   sharedEngine = lua;
@@ -209,6 +237,7 @@ export interface CatphObfuscateResult {
   elapsedMs: number;
   inputBytes: number;
   outputBytes: number;
+  profile: 'full' | 'fast';
 }
 
 export function runCatphObfuscate(params: {
@@ -222,8 +251,10 @@ export function runCatphObfuscate(params: {
     const startMs = Date.now();
     const inputBytes = Buffer.byteLength(params.source, 'utf8');
     if (inputBytes > MAX_CATPH_AST_BYTES) {
-      throw new Error('Source exceeds Catph VM 1.5 MB AST threshold');
+      throw new Error('Source exceeds Catph VM 250 KB AST threshold');
     }
+
+    const useFastProfile = inputBytes > CATPH_FAST_PROFILE_BYTES;
 
     const seedValue =
       typeof params.seed === 'number' && Number.isFinite(params.seed) && params.seed > 0
@@ -244,9 +275,10 @@ export function runCatphObfuscate(params: {
       const lua = await getCatphLuaEngine();
       lua.global.set('__catph_input_src', sourceWithGuards);
       lua.global.set('__catph_input_seed', seedValue);
-      const rawOutput = (await lua.doString(
-        'return _G.__catph_obfuscate(__catph_input_src, __catph_input_seed)'
-      )) as string;
+      const luaCall = useFastProfile
+        ? 'return _G.__catph_obfuscate_fast(__catph_input_src, __catph_input_seed)'
+        : 'return _G.__catph_obfuscate(__catph_input_src, __catph_input_seed)';
+      const rawOutput = (await lua.doString(luaCall)) as string;
       lua.global.set('__catph_input_src', '');
 
       if (typeof rawOutput !== 'string' || !rawOutput.trim()) {
@@ -259,6 +291,7 @@ export function runCatphObfuscate(params: {
         elapsedMs: Math.max(1, Date.now() - startMs),
         inputBytes,
         outputBytes: Buffer.byteLength(finalCode, 'utf8'),
+        profile: useFastProfile ? 'fast' : 'full',
       };
     } catch (err) {
       resetCatphEngine();

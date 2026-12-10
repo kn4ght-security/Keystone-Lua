@@ -6,7 +6,7 @@ import {
   reloadFirebaseUser,
   sendUserEmailVerification,
   syncFirebasePasswordChange,
-  syncFirebaseProfileToFirestore,
+  syncFirebaseProfileToFirestoreSafe,
   updateFirebaseDisplayName,
 } from '../firebase';
 import type { UserProfile } from '../types';
@@ -67,8 +67,8 @@ export function ProfilePanel({
         email: email.trim(),
       });
       if (isFirebaseUser && auth.currentUser) {
-        await updateFirebaseDisplayName(updated.displayName);
-        await syncFirebaseProfileToFirestore(
+        await updateFirebaseDisplayName(updated.displayName).catch(() => {});
+        void syncFirebaseProfileToFirestoreSafe(
           auth.currentUser,
           updated.hasProfilePassword,
           updated.displayName
@@ -112,7 +112,7 @@ export function ProfilePanel({
 
       if (isFirebaseUser && auth.currentUser) {
         const fbResult = await syncFirebasePasswordChange(currentPassword, newPassword);
-        await syncFirebaseProfileToFirestore(auth.currentUser, true, updated.displayName);
+        void syncFirebaseProfileToFirestoreSafe(auth.currentUser, true, updated.displayName);
         if (fbResult.note) {
           note = fbResult.note;
         }
@@ -166,7 +166,7 @@ export function ProfilePanel({
       }
       const idToken = await reloaded.getIdToken(true);
       const session = await exchangeFirebaseIdToken(idToken);
-      await syncFirebaseProfileToFirestore(reloaded, session.profile.hasProfilePassword);
+      void syncFirebaseProfileToFirestoreSafe(reloaded, session.profile.hasProfilePassword);
       onProfileUpdated(session.profile, session.token);
       setVerifyFeedback({
         kind: session.profile.emailVerified ? 'ok' : 'err',

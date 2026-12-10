@@ -367,11 +367,17 @@ export function CreateLoadstringPanel({
             >
               <option value="catph">Catph</option>
               <option value="azt">AZT Obfuscator</option>
+              <option value="mercury">Mercury</option>
+              <option value="oxyfuscator">Oxyfuscator</option>
             </select>
             <p className="text-xs text-slate-400 mt-1">
-              {obfuscatorEngine === 'catph'
-                ? 'Compiles your full hosted script directly through Catph CustomVM (up to 1.5 MB AST, Streaming XOR above).'
-                : 'Compiles your full hosted script directly through AZT Obfuscator VM (up to 2 MB AST, Streaming XOR above).'}
+              {obfuscatorEngine === 'mercury'
+                ? 'Mercury Obfuscator (maximum preset, Roblox target) up to 450 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                : obfuscatorEngine === 'oxyfuscator'
+                  ? 'Luau-patched Oxyfuscator (maximum preset: LZ + Base85 + Guard) up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                  : obfuscatorEngine === 'catph'
+                    ? 'Full/Fast Catph CustomVM up to 250 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                    : 'AZT Obfuscator VM up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'}
             </p>
           </div>
 
@@ -454,7 +460,13 @@ export function CreateLoadstringPanel({
               <span>{generated.requireAuth ? 'Auth Required' : 'Public Loader'}</span>
               <span aria-hidden="true">·</span>
               <span className="text-sky-300">
-                {generated.obfuscatorEngine === 'catph' ? 'Catph CustomVM' : 'AZT VM'}
+                {generated.obfuscatorEngine === 'mercury'
+                  ? 'Mercury'
+                  : generated.obfuscatorEngine === 'oxyfuscator'
+                    ? 'Oxyfuscator'
+                    : generated.obfuscatorEngine === 'catph'
+                      ? 'Catph CustomVM'
+                      : 'AZT VM'}
               </span>
             </div>
 
@@ -529,7 +541,14 @@ export function CreateLoadstringPanel({
                   02.{' '}
                   <span className="text-slate-200">
                     Full Obfuscated Script (
-                    {generated.obfuscatorEngine === 'catph' ? 'Catph' : 'AZT Obfuscator'})
+                    {generated.obfuscatorEngine === 'mercury'
+                      ? 'Mercury'
+                      : generated.obfuscatorEngine === 'oxyfuscator'
+                        ? 'Oxyfuscator'
+                        : generated.obfuscatorEngine === 'catph'
+                          ? 'Catph'
+                          : 'AZT Obfuscator'}
+                    )
                   </span>{' '}
                   — Authorized Lua clients receive the full obfuscated script directly with{' '}
                   {generated.requireAuth ? 'script_key & HWID verification.' : 'zero extra hops.'}

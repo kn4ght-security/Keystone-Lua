@@ -7,7 +7,29 @@
     "provider": "google",
     "photoURL": "https://lh3.googleusercontent.com/a/ACg8ocJN76bh5iGkwTT-iNBht1VoGhyUopn10XGFd04kafSxHhDogQ=s96-c",
     "passwordHash": null,
-    "createdAt": "2026-12-05T13:30:52.534Z",
-    "updatedAt": "2026-12-08T10:32:46.626Z"
+    "createdAt": "2026-12-09T11:30:34.969Z",
+    "updatedAt": "2026-12-09T11:30:34.969Z"
+  },
+  {
+    "uid": "local_572ca01581c3676bbd2e",
+    "displayName": "OxyTester",
+    "email": "oxy_verify_1796818207771@example.com",
+    "emailVerified": false,
+    "provider": "password",
+    "photoURL": "",
+    "passwordHash": "7e01e3083108a5135ef7e2d7e5c7a5d4:aa04450b2836b5bfd10c2ea23edfad1b2007ae321e9fbca10acf21c60c10a75349079db087fe2cf9edc7bcfeb140c9efa3ff558814ad3d164958dcf341d1f3e4",
+    "createdAt": "2026-12-09T12:10:07.821Z",
+    "updatedAt": "2026-12-09T12:10:07.821Z"
+  },
+  {
+    "uid": "local_7f0e8a4969262dde78ac",
+    "displayName": "OxyTester",
+    "email": "oxy_verify_host_1796818220204@example.com",
+    "emailVerified": false,
+    "provider": "password",
+    "photoURL": "",
+    "passwordHash": "4d4ba9b05ad05a2c27ac7ad7df7de73e:1f402f4a61c6e9885f9f5e23bccb11ddb68462f10d8385ba26a4a1216a04e495ad3d1a386664b40d040c03b53f4b4cc0b689aef0ab62f57f8e1bbf0ac3c7e6fb",
+    "createdAt": "2026-12-09T12:10:20.242Z",
+    "updatedAt": "2026-12-09T12:10:20.242Z"
   }
 ]

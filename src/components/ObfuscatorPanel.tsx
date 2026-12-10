@@ -13,7 +13,13 @@ import {
   formatBytes,
   obfuscateLuaCode,
 } from '../api';
-import type { ObfuscateResult, ObfuscatorEngine } from '../types';
+import type {
+  MercuryPreset,
+  MercuryTarget,
+  ObfuscateResult,
+  ObfuscatorEngine,
+  OxyPreset,
+} from '../types';
 
 interface ObfuscatorPanelProps {
   token: string;
@@ -43,6 +49,9 @@ const MAX_PREVIEW_CHARS = 240_000;
 
 export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelProps) {
   const [engine, setEngine] = useState<ObfuscatorEngine>('catph');
+  const [mercuryPreset, setMercuryPreset] = useState<MercuryPreset>('maximum');
+  const [mercuryTarget, setMercuryTarget] = useState<MercuryTarget>('roblox');
+  const [oxyPreset, setOxyPreset] = useState<OxyPreset>('maximum');
   const [sourceCode, setSourceCode] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -119,6 +128,13 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           enableAntiTamper,
           enableAntiHook,
           enableAntiDump,
+          preset:
+            engine === 'mercury'
+              ? mercuryPreset
+              : engine === 'oxyfuscator'
+                ? oxyPreset
+                : undefined,
+          target: engine === 'mercury' ? mercuryTarget : undefined,
         },
         (percent, stage) => {
           setProgressText(`${stage} (${percent}%)`);
@@ -209,7 +225,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <div>
             <h2 className="text-xl font-semibold text-slate-100">Lua Obfuscator</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Upload up to 40 MB or paste Lua source to compile with Catph or AZT Obfuscator.
+              Upload up to 40 MB or paste Lua source to compile with Catph, AZT Obfuscator, Mercury, or Oxyfuscator.
             </p>
           </div>
 
@@ -334,54 +350,147 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
             >
               <option value="catph">Catph</option>
               <option value="azt">AZT Obfuscator</option>
+              <option value="mercury">Mercury</option>
+              <option value="oxyfuscator">Oxyfuscator</option>
             </select>
           </div>
 
-          <div>
-            <label htmlFor="obf-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
-              Custom Seed (Optional)
-            </label>
-            <input
-              id="obf-seed"
-              type="text"
-              value={seedInput}
-              onChange={(e) => setSeedInput(e.target.value)}
-              placeholder="Auto random seed"
-              className="w-full px-3 py-2.5 text-sm font-mono bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-            />
-          </div>
+          {engine === 'mercury' ? (
+            <div>
+              <label
+                htmlFor="obf-mercury-preset"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Mercury Preset
+              </label>
+              <select
+                id="obf-mercury-preset"
+                value={mercuryPreset}
+                onChange={(e) => setMercuryPreset(e.target.value as MercuryPreset)}
+                className="w-full px-3 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="maximum">Maximum</option>
+                <option value="standard">Standard</option>
+                <option value="minimum">Minimum</option>
+              </select>
+            </div>
+          ) : engine === 'oxyfuscator' ? (
+            <div>
+              <label
+                htmlFor="obf-oxy-preset"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Oxyfuscator Preset
+              </label>
+              <select
+                id="obf-oxy-preset"
+                value={oxyPreset}
+                onChange={(e) => setOxyPreset(e.target.value as OxyPreset)}
+                className="w-full px-3 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="maximum">Maximum (LZ + Base85 + Guard)</option>
+                <option value="swear">Swear (Confused IDs + Guard)</option>
+                <option value="balanced">Balanced (Encrypt + Rename)</option>
+                <option value="minimum">Minimum (Light Rename)</option>
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="obf-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
+                Custom Seed (Optional)
+              </label>
+              <input
+                id="obf-seed"
+                type="text"
+                value={seedInput}
+                onChange={(e) => setSeedInput(e.target.value)}
+                placeholder="Auto random seed"
+                className="w-full px-3 py-2.5 text-sm font-mono bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+          )}
         </div>
 
-        {/* Protection Flags */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
-          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={enableAntiTamper}
-              onChange={(e) => setEnableAntiTamper(e.target.checked)}
-              className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-            />
-            <span>Anti-Tamper</span>
-          </label>
-          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={enableAntiHook}
-              onChange={(e) => setEnableAntiHook(e.target.checked)}
-              className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-            />
-            <span>Anti-Hook</span>
-          </label>
-          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={enableAntiDump}
-              onChange={(e) => setEnableAntiDump(e.target.checked)}
-              className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-            />
-            <span>Anti-Dump</span>
-          </label>
-        </div>
+        {/* Engine Options */}
+        {engine === 'mercury' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42] items-center">
+            <div>
+              <label
+                htmlFor="obf-mercury-target"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Target Runtime
+              </label>
+              <select
+                id="obf-mercury-target"
+                value={mercuryTarget}
+                onChange={(e) => setMercuryTarget(e.target.value as MercuryTarget)}
+                className="w-full px-3 py-2 text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="roblox">Roblox (roblox)</option>
+                <option value="luau">Standard Luau (luau)</option>
+              </select>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Uses the official Mercury API up to 450 KB (queued 1 concurrent request per server key).
+            </p>
+          </div>
+        ) : engine === 'oxyfuscator' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42] items-center">
+            <div>
+              <label htmlFor="obf-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
+                Custom Seed (Optional)
+              </label>
+              <input
+                id="obf-seed"
+                type="text"
+                value={seedInput}
+                onChange={(e) => setSeedInput(e.target.value)}
+                placeholder="Auto random seed"
+                className="w-full px-3 py-2 text-xs font-mono bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer pt-4 sm:pt-0">
+              <input
+                type="checkbox"
+                checked={enableAntiTamper}
+                onChange={(e) => setEnableAntiTamper(e.target.checked)}
+                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+              />
+              <span>Anti-Tamper Guard (Patched Luau &amp; Cross-Lua Runtime)</span>
+            </label>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableAntiTamper}
+                onChange={(e) => setEnableAntiTamper(e.target.checked)}
+                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+              />
+              <span>Anti-Tamper</span>
+            </label>
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableAntiHook}
+                onChange={(e) => setEnableAntiHook(e.target.checked)}
+                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+              />
+              <span>Anti-Hook</span>
+            </label>
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableAntiDump}
+                onChange={(e) => setEnableAntiDump(e.target.checked)}
+                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+              />
+              <span>Anti-Dump</span>
+            </label>
+          </div>
+        )}
 
         {/* Source Input */}
         <div>
@@ -431,13 +540,28 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <span className="text-xs text-slate-400">
             {busy && progressText
               ? progressText
-              : engine === 'catph'
-                ? activePayloadBytes > 1_500_000
-                  ? 'Payloads over 1.5 MB automatically use Streaming XOR.'
-                  : 'Catph CustomVM + StringXOR + ConstantArray (up to 1.5 MB).'
-                : activePayloadBytes > 2 * 1024 * 1024
-                  ? 'Payloads over 2 MB automatically use Streaming XOR.'
-                  : 'AZT Obfuscator 512-bit RC4 VM + Anti-Tamper (up to 2 MB).'}
+              : engine === 'mercury'
+                ? activePayloadBytes > 450 * 1024
+                  ? 'Payloads over 450 KB use High-Speed Native Buffer Streaming.'
+                  : `Mercury Cloud Luau Obfuscator (${mercuryPreset}, ${mercuryTarget} target · max 450 KB).`
+                : engine === 'oxyfuscator'
+                  ? (oxyPreset === 'maximum' || oxyPreset === 'swear') &&
+                    activePayloadBytes > 350 * 1024
+                    ? 'Payloads over 350 KB use High-Speed Native Buffer Streaming.'
+                    : oxyPreset === 'minimum' || oxyPreset === 'balanced'
+                      ? activePayloadBytes > 2 * 1024 * 1024
+                        ? 'Payloads over 2 MB use High-Speed Native Buffer Streaming.'
+                        : `Oxyfuscator Luau-Patched (${oxyPreset} preset · up to 2 MB).`
+                      : `Oxyfuscator Luau-Patched (${oxyPreset} preset · LZ + Base85 + Guard up to 350 KB).`
+                  : engine === 'catph'
+                    ? activePayloadBytes > 250_000
+                      ? 'Payloads over 250 KB use High-Speed Native Buffer Streaming.'
+                      : activePayloadBytes > 16_000
+                        ? 'Catph Fast VM Profile (16 KB – 250 KB, lag-free runtime).'
+                        : 'Catph CustomVM + StringXOR + ConstantArray (up to 16 KB).'
+                    : activePayloadBytes > 350 * 1024
+                      ? 'Payloads over 350 KB use High-Speed Native Buffer Streaming.'
+                      : 'AZT Obfuscator 512-bit RC4 VM + Anti-Tamper (up to 350 KB).'}
           </span>
           <button
             type="submit"
@@ -457,7 +581,15 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
             <p className="text-xs text-slate-400 mt-1">
               {result
                 ? `${result.engineLabel} · Compiled in ${result.elapsedMs} ms`
-                : `Ready to compile with ${engine === 'catph' ? 'Catph' : 'AZT Obfuscator'}`}
+                : `Ready to compile with ${
+                    engine === 'mercury'
+                      ? 'Mercury'
+                      : engine === 'oxyfuscator'
+                        ? 'Oxyfuscator'
+                        : engine === 'catph'
+                          ? 'Catph'
+                          : 'AZT Obfuscator'
+                  }`}
             </p>
           </div>
 
