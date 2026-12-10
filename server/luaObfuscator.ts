@@ -19,6 +19,18 @@ import {
   type CirusTier,
 } from './cirus/index.ts';
 import {
+  MAX_BORONIDE_BYTES,
+  normalizeBoronidePreset,
+  obfuscateBoronide,
+  type BoronidePreset,
+} from './boronide/index.ts';
+import {
+  MAX_IRONBREW_BYTES,
+  normalizeIronBrewPreset,
+  obfuscateIronBrew,
+  type IronBrewPreset,
+} from './ironbrew/index.ts';
+import {
   normalizeOxyPreset,
   obfuscateOxy,
   type OxyPresetName,
@@ -380,30 +392,31 @@ return (function(...)
   _blob = ""
   _map = nil
   _key = nil
-  if #_rawSrc == 0 then
+  if _rawLen > 0 and #_rawSrc == 0 then
     return error("[403] Empty payload", 0)
   end
 
-  local _env = setmetatable({}, { __index = (getfenv and getfenv(0)) or _ENV })
-  local fn, err = _load(_rawSrc, "@chunk")
+  local _env = (getfenv and (getfenv(1) or getfenv(0))) or _ENV or _G
+  local fn, err
+  if loadstring and setfenv then
+    fn, err = loadstring(_rawSrc, "@chunk")
+    if fn and type(_env) == "table" then
+      pcall(setfenv, fn, _env)
+    end
+  elseif load then
+    fn, err = load(_rawSrc, "@chunk", "t", _env)
+  else
+    fn, err = _load(_rawSrc, "@chunk")
+  end
   _rawSrc = ""
   if not fn then
     return error("[0x1] Compilation error: " .. tostring(err), 0)
   end
-  if setfenv then
-    pcall(setfenv, fn, _env)
-  end
-  local ok, result
   if type(_args) == "table" and (_args.n or 0) > 0 then
     local unp = table.unpack or unpack
-    ok, result = xpcall(fn, function(e) return tostring(e) end, unp(_args, 1, _args.n))
-  else
-    ok, result = xpcall(fn, function(e) return tostring(e) end)
+    return fn(unp(_args, 1, _args.n))
   end
-  if not ok then
-    return error("[0x2] Execution fault: " .. tostring(result), 0)
-  end
-  return result
+  return fn()
 end)(...)`;
 }
 
@@ -551,14 +564,18 @@ export async function getProtectedAuthBridgePayload(params: {
   scriptId: string;
   engine?: HostedObfuscatorEngine;
 }): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
-  const bridgeEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' =
+  const bridgeEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' | 'boronide' | 'ironbrew' =
     params.engine === 'catph'
       ? 'catph'
       : params.engine === 'oxyfuscator'
         ? 'oxyfuscator'
         : params.engine === 'cirus'
           ? 'cirus'
-          : 'azt';
+          : params.engine === 'boronide'
+            ? 'boronide'
+            : params.engine === 'ironbrew'
+              ? 'ironbrew'
+              : 'azt';
   const cacheKey = `${params.origin.replace(/\/+$/, '')}::${params.scriptId}::${bridgeEngine}`;
   let entry = authBridgeCache.get(cacheKey);
 
@@ -602,6 +619,32 @@ export async function getProtectedAuthBridgePayload(params: {
               enableAntiDump: true,
             });
             output = cirusRes.code;
+          } catch {
+            // Fall back to AZT VM if unexpected error occurs
+          }
+        } else if (bridgeEngine === 'boronide') {
+          try {
+            const boronideRes = obfuscateBoronide(bridgeSource, {
+              preset: 'standard',
+              seed: randomSeed32(),
+              enableAntiTamper: true,
+              enableAntiHook: true,
+              enableAntiDump: true,
+            });
+            output = boronideRes.code;
+          } catch {
+            // Fall back to AZT VM if unexpected error occurs
+          }
+        } else if (bridgeEngine === 'ironbrew') {
+          try {
+            const ibRes = obfuscateIronBrew(bridgeSource, {
+              preset: 'standard',
+              seed: randomSeed32(),
+              enableAntiTamper: true,
+              enableAntiHook: true,
+              enableAntiDump: true,
+            });
+            output = ibRes.code;
           } catch {
             // Fall back to AZT VM if unexpected error occurs
           }
@@ -675,6 +718,72 @@ async function compileHostedScriptUncached(params: {
   engine: HostedObfuscatorEngine;
 }): Promise<string> {
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
+  if (params.engine === 'ironbrew') {
+    if (inputBytes <= MAX_IRONBREW_BYTES) {
+      try {
+        const ibResult = obfuscateIronBrew(params.source, {
+          preset: 'maximum',
+          seed: randomSeed32(),
+          enableAntiTamper: true,
+          enableAntiHook: true,
+          enableAntiDump: true,
+        });
+        return ibResult.code;
+      } catch {
+        return buildStreamingFallbackWrapper({
+          scriptId: params.scriptId,
+          scriptName: params.scriptName,
+          source: params.source,
+          keyLabel: params.keyLabel,
+          reasonNote: 'Streaming Fallback Payload',
+          watermarkComment: '-- protected by IronBrew 2',
+        });
+      }
+    }
+
+    return buildStreamingFallbackWrapper({
+      scriptId: params.scriptId,
+      scriptName: params.scriptName,
+      source: params.source,
+      keyLabel: params.keyLabel,
+      reasonNote: 'High-Speed Streaming Output (>1 MB)',
+      watermarkComment: '-- protected by IronBrew 2',
+    });
+  }
+
+  if (params.engine === 'boronide') {
+    if (inputBytes <= MAX_BORONIDE_BYTES) {
+      try {
+        const boronideResult = obfuscateBoronide(params.source, {
+          preset: 'maximum',
+          seed: randomSeed32(),
+          enableAntiTamper: true,
+          enableAntiHook: true,
+          enableAntiDump: true,
+        });
+        return boronideResult.code;
+      } catch {
+        return buildStreamingFallbackWrapper({
+          scriptId: params.scriptId,
+          scriptName: params.scriptName,
+          source: params.source,
+          keyLabel: params.keyLabel,
+          reasonNote: 'Streaming Fallback Payload',
+          watermarkComment: '-- protected by Boronide Obfuscator',
+        });
+      }
+    }
+
+    return buildStreamingFallbackWrapper({
+      scriptId: params.scriptId,
+      scriptName: params.scriptName,
+      source: params.source,
+      keyLabel: params.keyLabel,
+      reasonNote: 'High-Speed Streaming Output (>1 MB)',
+      watermarkComment: '-- protected by Boronide Obfuscator',
+    });
+  }
+
   if (params.engine === 'cirus') {
     if (inputBytes <= MAX_CIRUS_BYTES) {
       try {
@@ -956,6 +1065,8 @@ export type StandaloneObfuscatorEngine =
   | 'mercury'
   | 'oxyfuscator'
   | 'cirus'
+  | 'boronide'
+  | 'ironbrew'
   | 'streaming';
 
 export interface StandaloneObfuscateResult {
@@ -985,6 +1096,8 @@ export async function obfuscateLuaStandaloneAsync(params: {
   mercuryTarget?: MercuryTarget;
   oxyPreset?: OxyPresetName;
   cirusTier?: CirusTier;
+  boronidePreset?: BoronidePreset;
+  ironBrewPreset?: IronBrewPreset;
 }): Promise<StandaloneObfuscateResult> {
   const startMs = Date.now();
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
@@ -1197,6 +1310,96 @@ export async function obfuscateLuaStandaloneAsync(params: {
         irInstructionCount: 0,
         payloadLength: inputBytes,
       },
+    };
+  }
+
+  if (requestedEngine === 'boronide') {
+    const boronidePreset = normalizeBoronidePreset(params.boronidePreset);
+    if (inputBytes > MAX_BORONIDE_BYTES) {
+      const wrapped = buildStreamingFallbackWrapper({
+        scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
+        scriptName: 'Obfuscated Script',
+        source: params.source,
+        reasonNote: 'High-Speed Streaming Wrapper (>1 MB)',
+        watermarkComment: '-- protected by Boronide Obfuscator',
+      });
+      return {
+        engine: 'streaming',
+        engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
+        code: wrapped,
+        elapsedMs: Math.max(1, Date.now() - startMs),
+        inputBytes,
+        outputBytes: Buffer.byteLength(wrapped, 'utf8'),
+        stats: {
+          tokenCount: 0,
+          statementCount: 0,
+          constantPoolSize: 0,
+          irInstructionCount: 0,
+          payloadLength: inputBytes,
+        },
+      };
+    }
+
+    const boronideRes = obfuscateBoronide(params.source, {
+      preset: boronidePreset,
+      seed: seedValue,
+      enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+    });
+    return {
+      engine: 'boronide',
+      engineLabel: `Boronide Obfuscator (${boronideRes.preset})`,
+      code: boronideRes.code,
+      elapsedMs: boronideRes.elapsedMs,
+      inputBytes,
+      outputBytes: boronideRes.outputBytes,
+      stats: boronideRes.stats,
+    };
+  }
+
+  if (requestedEngine === 'ironbrew') {
+    const ironBrewPreset = normalizeIronBrewPreset(params.ironBrewPreset);
+    if (inputBytes > MAX_IRONBREW_BYTES) {
+      const wrapped = buildStreamingFallbackWrapper({
+        scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
+        scriptName: 'Obfuscated Script',
+        source: params.source,
+        reasonNote: 'High-Speed Streaming Wrapper (>1 MB)',
+        watermarkComment: '-- protected by IronBrew 2',
+      });
+      return {
+        engine: 'streaming',
+        engineLabel: 'High-Speed Streaming Loader (Luau Buffer + Shuffled Base64)',
+        code: wrapped,
+        elapsedMs: Math.max(1, Date.now() - startMs),
+        inputBytes,
+        outputBytes: Buffer.byteLength(wrapped, 'utf8'),
+        stats: {
+          tokenCount: 0,
+          statementCount: 0,
+          constantPoolSize: 0,
+          irInstructionCount: 0,
+          payloadLength: inputBytes,
+        },
+      };
+    }
+
+    const ibRes = obfuscateIronBrew(params.source, {
+      preset: ironBrewPreset,
+      seed: seedValue,
+      enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+    });
+    return {
+      engine: 'ironbrew',
+      engineLabel: `IronBrew 2 (${ibRes.preset})`,
+      code: ibRes.code,
+      elapsedMs: ibRes.elapsedMs,
+      inputBytes,
+      outputBytes: ibRes.outputBytes,
+      stats: ibRes.stats,
     };
   }
 

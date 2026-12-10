@@ -14,7 +14,9 @@ import {
   obfuscateLuaCode,
 } from '../api';
 import type {
+  BoronidePreset,
   CirusTier,
+  IronBrewPreset,
   MercuryPreset,
   MercuryTarget,
   ObfuscateResult,
@@ -54,6 +56,8 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
   const [mercuryTarget, setMercuryTarget] = useState<MercuryTarget>('roblox');
   const [oxyPreset, setOxyPreset] = useState<OxyPreset>('maximum');
   const [cirusTier, setCirusTier] = useState<CirusTier>('tiger');
+  const [boronidePreset, setBoronidePreset] = useState<BoronidePreset>('maximum');
+  const [ironBrewPreset, setIronBrewPreset] = useState<IronBrewPreset>('maximum');
   const [sourceCode, setSourceCode] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -137,7 +141,11 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 ? oxyPreset
                 : engine === 'cirus'
                   ? cirusTier
-                  : undefined,
+                  : engine === 'boronide'
+                    ? boronidePreset
+                    : engine === 'ironbrew'
+                      ? ironBrewPreset
+                      : undefined,
           target: engine === 'mercury' ? mercuryTarget : undefined,
         },
         (percent, stage) => {
@@ -229,7 +237,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           <div>
             <h2 className="text-xl font-semibold text-slate-100">Lua Obfuscator</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Upload up to 40 MB or paste Lua source to compile with Catph, AZT Obfuscator, Mercury, Oxyfuscator, or Cirus Obfuscator.
+              Upload up to 40 MB or paste Lua/Luau source to compile with Catph, AZT Obfuscator, Mercury, Oxyfuscator, Cirus Obfuscator, Boronide, or IronBrew 2.
             </p>
           </div>
 
@@ -357,6 +365,8 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               <option value="mercury">Mercury</option>
               <option value="oxyfuscator">Oxyfuscator</option>
               <option value="cirus">Cirus Obfuscator</option>
+              <option value="boronide">Boronide (Luau VM)</option>
+              <option value="ironbrew">IronBrew 2 (Luau VM)</option>
             </select>
           </div>
 
@@ -416,6 +426,44 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 <option value="tiger">Tiger (Heavy · 60-State SM)</option>
                 <option value="fox">Fox (Balanced · 44-State SM)</option>
                 <option value="cat">Cat (Compact · 28-State SM)</option>
+              </select>
+            </div>
+          ) : engine === 'boronide' ? (
+            <div>
+              <label
+                htmlFor="obf-boronide-preset"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Boronide Preset
+              </label>
+              <select
+                id="obf-boronide-preset"
+                value={boronidePreset}
+                onChange={(e) => setBoronidePreset(e.target.value as BoronidePreset)}
+                className="w-full px-3 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="maximum">Maximum (Dual-XOR VM + Decoys)</option>
+                <option value="standard">Standard (Balanced VM)</option>
+                <option value="fast">Fast (Lightweight Buffer VM)</option>
+              </select>
+            </div>
+          ) : engine === 'ironbrew' ? (
+            <div>
+              <label
+                htmlFor="obf-ironbrew-preset"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                IronBrew 2 Preset
+              </label>
+              <select
+                id="obf-ironbrew-preset"
+                value={ironBrewPreset}
+                onChange={(e) => setIronBrewPreset(e.target.value as IronBrewPreset)}
+                className="w-full px-3 py-2.5 text-sm bg-[#0B0E14] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="maximum">Maximum (Binary-Tree VM + Decoys)</option>
+                <option value="standard">Standard (Balanced Binary-Tree VM)</option>
+                <option value="fast">Fast (Compact Buffer VM)</option>
               </select>
             </div>
           ) : (
@@ -484,14 +532,14 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
               <span>Anti-Tamper Guard</span>
             </label>
           </div>
-        ) : engine === 'cirus' ? (
+        ) : engine === 'cirus' || engine === 'boronide' || engine === 'ironbrew' ? (
           <div className="space-y-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
             <div>
-              <label htmlFor="obf-cirus-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
+              <label htmlFor="obf-vm-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Custom Seed (Optional)
               </label>
               <input
-                id="obf-cirus-seed"
+                id="obf-vm-seed"
                 type="text"
                 value={seedInput}
                 onChange={(e) => setSeedInput(e.target.value)}
@@ -617,7 +665,15 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                   ? activePayloadBytes > 1024 * 1024
                     ? 'Payloads over 1 MB use High-Speed Native Buffer Streaming.'
                     : `Cirus Obfuscator (${cirusTier} tier · Luau Buffer + State-Machine · up to 1 MB).`
-                  : engine === 'oxyfuscator'
+                  : engine === 'boronide'
+                    ? activePayloadBytes > 1024 * 1024
+                      ? 'Payloads over 1 MB use High-Speed Native Buffer Streaming.'
+                      : `Boronide Obfuscator (${boronidePreset} preset · Patched Luau VM + Dual-XOR · up to 1 MB).`
+                    : engine === 'ironbrew'
+                      ? activePayloadBytes > 1024 * 1024
+                        ? 'Payloads over 1 MB use High-Speed Native Buffer Streaming.'
+                        : `IronBrew 2 (${ironBrewPreset} preset · Patched Binary-Tree Luau VM + Chunk[4] · up to 1 MB).`
+                      : engine === 'oxyfuscator'
                     ? (oxyPreset === 'maximum' || oxyPreset === 'swear') &&
                       activePayloadBytes > 350 * 1024
                       ? 'Payloads over 350 KB use High-Speed Native Buffer Streaming.'
@@ -661,9 +717,13 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                         ? 'Oxyfuscator'
                         : engine === 'cirus'
                           ? 'Cirus Obfuscator'
-                          : engine === 'catph'
-                            ? 'Catph'
-                            : 'AZT Obfuscator'
+                          : engine === 'boronide'
+                            ? 'Boronide Obfuscator'
+                            : engine === 'ironbrew'
+                              ? 'IronBrew 2'
+                              : engine === 'catph'
+                                ? 'Catph'
+                                : 'AZT Obfuscator'
                   }`}
             </p>
           </div>

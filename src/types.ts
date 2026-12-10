@@ -1,4 +1,11 @@
-export type HostedObfuscatorEngine = 'azt' | 'catph' | 'mercury' | 'oxyfuscator' | 'cirus';
+export type HostedObfuscatorEngine =
+  | 'azt'
+  | 'catph'
+  | 'mercury'
+  | 'oxyfuscator'
+  | 'cirus'
+  | 'boronide'
+  | 'ironbrew';
 
 export interface ScriptItem {
   id: string;
@@ -70,11 +77,15 @@ export type ObfuscatorEngine =
   | 'mercury'
   | 'oxyfuscator'
   | 'cirus'
+  | 'boronide'
+  | 'ironbrew'
   | 'streaming';
 export type MercuryPreset = 'minimum' | 'standard' | 'maximum';
 export type MercuryTarget = 'roblox' | 'luau';
 export type OxyPreset = 'minimum' | 'balanced' | 'maximum' | 'swear';
 export type CirusTier = 'cat' | 'fox' | 'tiger';
+export type BoronidePreset = 'fast' | 'standard' | 'maximum';
+export type IronBrewPreset = 'fast' | 'standard' | 'maximum';
 
 export interface ObfuscateResult {
   engine: ObfuscatorEngine;

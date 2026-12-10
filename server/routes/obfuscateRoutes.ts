@@ -8,7 +8,9 @@ import {
   pendingObfuscatedDownloads,
   pendingUploads,
 } from '../cache/pendingState.ts';
+import { normalizeBoronidePreset } from '../boronide/index.ts';
 import { normalizeCirusTier } from '../cirus/index.ts';
+import { normalizeIronBrewPreset } from '../ironbrew/index.ts';
 import {
   obfuscateLuaStandaloneAsync,
   type StandaloneObfuscatorEngine,
@@ -41,6 +43,8 @@ async function executeStandaloneObfuscation(
     rawEngine === 'mercury' ||
     rawEngine === 'oxyfuscator' ||
     rawEngine === 'cirus' ||
+    rawEngine === 'boronide' ||
+    rawEngine === 'ironbrew' ||
     rawEngine === 'streaming'
       ? rawEngine
       : 'catph';
@@ -48,6 +52,8 @@ async function executeStandaloneObfuscation(
   const mercuryTarget = normalizeMercuryTarget(body.target);
   const oxyPreset = normalizeOxyPreset(body.preset);
   const cirusTier = normalizeCirusTier(body.preset);
+  const boronidePreset = normalizeBoronidePreset(body.preset);
+  const ironBrewPreset = normalizeIronBrewPreset(body.preset);
 
   let seed: number | undefined;
   if (typeof body.seed === 'number' && Number.isFinite(body.seed)) {
@@ -71,6 +77,8 @@ async function executeStandaloneObfuscation(
       mercuryTarget,
       oxyPreset,
       cirusTier,
+      boronidePreset,
+      ironBrewPreset,
     });
 
     const outputBuf = Buffer.from(result.code, 'utf8');

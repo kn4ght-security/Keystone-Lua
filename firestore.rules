@@ -67,7 +67,7 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.description is string && data.description.size() <= 1000 &&
         data.requireAuth is bool &&
-        (!('obfuscatorEngine' in data) || (data.obfuscatorEngine is string && data.obfuscatorEngine in ['azt', 'catph', 'mercury', 'oxyfuscator', 'cirus'])) &&
+        (!('obfuscatorEngine' in data) || (data.obfuscatorEngine is string && data.obfuscatorEngine in ['azt', 'catph', 'mercury', 'oxyfuscator', 'cirus', 'boronide', 'ironbrew'])) &&
         data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 41943040 &&
         data.sourceType is string && data.sourceType in ['pasted', 'uploaded'] &&
         data.originalFilename is string && data.originalFilename.size() <= 120 &&

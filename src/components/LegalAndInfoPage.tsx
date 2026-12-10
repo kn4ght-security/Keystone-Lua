@@ -125,8 +125,8 @@ export function LegalAndInfoPage({
               <h4 className="font-semibold text-slate-100">2. Adaptive Lag-Free Obfuscation</h4>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Small scripts compile through Catph CustomVM, AZT Obfuscator, Mercury,
-                Oxyfuscator, or Cirus Obfuscator, medium scripts run on Catph&apos;s Fast VM
-                profile, and huge scripts up to 40 MB compile into native Luau{' '}
+                Oxyfuscator, Cirus Obfuscator, Boronide, or IronBrew 2, medium scripts run on
+                Catph&apos;s Fast VM profile, and huge scripts up to 40 MB compile into native Luau{' '}
                 <code className="font-mono text-slate-200">buffer</code> streams with zero runtime
                 stuttering.
               </p>
@@ -259,8 +259,10 @@ export function LegalAndInfoPage({
                     Select <span className="text-slate-200">Catph</span>,{' '}
                     <span className="text-slate-200">AZT Obfuscator</span>,{' '}
                     <span className="text-slate-200">Mercury</span>,{' '}
-                    <span className="text-slate-200">Oxyfuscator</span>, or{' '}
-                    <span className="text-slate-200">Cirus Obfuscator</span>. Keep{' '}
+                    <span className="text-slate-200">Oxyfuscator</span>,{' '}
+                    <span className="text-slate-200">Cirus Obfuscator</span>,{' '}
+                    <span className="text-slate-200">Boronide</span>, or{' '}
+                    <span className="text-slate-200">IronBrew 2</span>. Keep{' '}
                     <span className="text-slate-200">Require Lua Authentication Key</span>{' '}
                     checked if you want users to supply a valid <code className="font-mono">script_key</code>,
                     or uncheck it for a public loader. Click{' '}
@@ -292,8 +294,9 @@ export function LegalAndInfoPage({
                   <p className="text-xs text-slate-400">
                     Need an offline <code className="font-mono">.lua</code> build instead of a
                     hosted link? Use the <span className="text-slate-200">Obfuscator</span> tab to
-                    compile directly with Catph, AZT, Mercury, Oxyfuscator, or Cirus Obfuscator,
-                    download the compiled file, or send it straight to hosting.
+                    compile directly with Catph, AZT, Mercury, Oxyfuscator, Cirus Obfuscator,
+                    Boronide, or IronBrew 2, download the compiled file, or send it straight to
+                    hosting.
                   </p>
                 </div>
               </div>
@@ -423,8 +426,8 @@ export function LegalAndInfoPage({
               <li>
                 <span className="text-slate-200 font-medium">Script Payloads &amp; Metadata:</span>{' '}
                 Script titles, descriptions, byte sizes, SHA-256 digests, selected obfuscator engine
-                (Catph, AZT, Mercury, Oxyfuscator, or Cirus Obfuscator), uploaded source files, and
-                pre-compiled delivery caches.
+                (Catph, AZT, Mercury, Oxyfuscator, Cirus Obfuscator, Boronide, or IronBrew 2),
+                uploaded source files, and pre-compiled delivery caches.
               </li>
               <li>
                 <span className="text-slate-200 font-medium">Licensing &amp; Request Telemetry:</span>{' '}

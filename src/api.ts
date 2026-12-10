@@ -1,8 +1,10 @@
 import type {
   AccessLogItem,
   AuthKeyItem,
+  BoronidePreset,
   CirusTier,
   HostedObfuscatorEngine,
+  IronBrewPreset,
   LayerSimulationResult,
   MercuryPreset,
   MercuryTarget,
@@ -551,7 +553,7 @@ export async function obfuscateLuaCode(
     enableAntiTamper: boolean;
     enableAntiHook: boolean;
     enableAntiDump: boolean;
-    preset?: MercuryPreset | OxyPreset | CirusTier;
+    preset?: MercuryPreset | OxyPreset | CirusTier | BoronidePreset | IronBrewPreset;
     target?: MercuryTarget;
   },
   onProgress?: (percent: number, stage: string) => void

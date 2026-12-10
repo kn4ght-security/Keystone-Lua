@@ -370,6 +370,8 @@ export function CreateLoadstringPanel({
               <option value="mercury">Mercury</option>
               <option value="oxyfuscator">Oxyfuscator</option>
               <option value="cirus">Cirus Obfuscator</option>
+              <option value="boronide">Boronide (Luau VM)</option>
+              <option value="ironbrew">IronBrew 2 (Luau VM)</option>
             </select>
             <p className="text-xs text-slate-400 mt-1">
               {obfuscatorEngine === 'mercury'
@@ -378,9 +380,13 @@ export function CreateLoadstringPanel({
                   ? 'Oxyfuscator (maximum preset: LZ + Base85 + Guard) up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
                   : obfuscatorEngine === 'cirus'
                     ? 'Cirus Obfuscator (2-line base-91 alphabet + state-machine + Luau buffer decode) up to 1 MB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
-                    : obfuscatorEngine === 'catph'
-                      ? 'Full/Fast Catph CustomVM up to 250 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
-                      : 'AZT Obfuscator VM up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'}
+                    : obfuscatorEngine === 'boronide'
+                      ? 'Boronide Obfuscator (patched Dual-XOR Luau VM + opcode chunk decoder + buffer fast path) up to 1 MB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                      : obfuscatorEngine === 'ironbrew'
+                        ? 'IronBrew 2 (patched binary-tree Luau VM + Chunk[4] line info + buffer fast path) up to 1 MB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                        : obfuscatorEngine === 'catph'
+                          ? 'Full/Fast Catph CustomVM up to 250 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'
+                          : 'AZT Obfuscator VM up to 350 KB; larger scripts automatically stream via native Luau buffer decoding (up to 40 MB).'}
             </p>
           </div>
 
@@ -469,9 +475,13 @@ export function CreateLoadstringPanel({
                     ? 'Oxyfuscator'
                     : generated.obfuscatorEngine === 'cirus'
                       ? 'Cirus Obfuscator'
-                      : generated.obfuscatorEngine === 'catph'
-                        ? 'Catph CustomVM'
-                        : 'AZT VM'}
+                      : generated.obfuscatorEngine === 'boronide'
+                        ? 'Boronide Obfuscator'
+                        : generated.obfuscatorEngine === 'ironbrew'
+                          ? 'IronBrew 2'
+                          : generated.obfuscatorEngine === 'catph'
+                            ? 'Catph CustomVM'
+                            : 'AZT VM'}
               </span>
             </div>
 
@@ -552,9 +562,13 @@ export function CreateLoadstringPanel({
                         ? 'Oxyfuscator'
                         : generated.obfuscatorEngine === 'cirus'
                           ? 'Cirus Obfuscator'
-                          : generated.obfuscatorEngine === 'catph'
-                            ? 'Catph'
-                            : 'AZT Obfuscator'}
+                          : generated.obfuscatorEngine === 'boronide'
+                            ? 'Boronide Obfuscator'
+                            : generated.obfuscatorEngine === 'ironbrew'
+                              ? 'IronBrew 2'
+                              : generated.obfuscatorEngine === 'catph'
+                                ? 'Catph'
+                                : 'AZT Obfuscator'}
                     )
                   </span>{' '}
                   — Authorized Lua clients receive the full obfuscated script directly with{' '}

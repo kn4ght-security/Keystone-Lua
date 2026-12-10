@@ -170,9 +170,13 @@ export function ProtectionInspector({
                     ? 'Oxyfuscator'
                     : activeScript.obfuscatorEngine === 'cirus'
                       ? 'Cirus Obfuscator'
-                      : activeScript.obfuscatorEngine === 'catph'
-                        ? 'Catph'
-                        : 'AZT Obfuscator'}
+                      : activeScript.obfuscatorEngine === 'boronide'
+                        ? 'Boronide Obfuscator'
+                        : activeScript.obfuscatorEngine === 'ironbrew'
+                          ? 'IronBrew 2'
+                          : activeScript.obfuscatorEngine === 'catph'
+                            ? 'Catph'
+                            : 'AZT Obfuscator'}
                 )
               </h3>
               <p className="text-xs text-slate-400 mt-1">
@@ -182,9 +186,13 @@ export function ProtectionInspector({
                     ? 'Protected link serves the full script compiled directly with Oxyfuscator (LZ compression, Base85, and Anti-Tamper Guard).'
                     : activeScript.obfuscatorEngine === 'cirus'
                       ? 'Protected link serves the full script compiled directly with Cirus Obfuscator (2-line state-machine wrapper with Luau buffer decode and Anti-Tamper).'
-                      : activeScript.obfuscatorEngine === 'catph'
-                        ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
-                        : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
+                      : activeScript.obfuscatorEngine === 'boronide'
+                        ? 'Protected link serves the full script compiled directly with Boronide Obfuscator (patched Dual-XOR Luau VM, opcode chunk stream, and Luau buffer decoding).'
+                        : activeScript.obfuscatorEngine === 'ironbrew'
+                          ? 'Protected link serves the full script compiled directly with IronBrew 2 (patched binary-tree Luau VM, Chunk[4] line info, and Luau buffer decoding).'
+                          : activeScript.obfuscatorEngine === 'catph'
+                            ? 'Protected link serves the full script compiled directly with Catph CustomVM, StringXOR, ConstantArray, and Anti-Dump.'
+                            : 'Protected link serves the full script compiled directly with AZT Obfuscator 512-bit RC4 VM and Anti-Dump.'}
               </p>
             </div>
             <button

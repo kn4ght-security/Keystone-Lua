@@ -221,7 +221,9 @@ function WorkspaceApp() {
                 fsItem.obfuscatorEngine === 'catph' ||
                 fsItem.obfuscatorEngine === 'mercury' ||
                 fsItem.obfuscatorEngine === 'oxyfuscator' ||
-                fsItem.obfuscatorEngine === 'cirus'
+                fsItem.obfuscatorEngine === 'cirus' ||
+                fsItem.obfuscatorEngine === 'boronide' ||
+                fsItem.obfuscatorEngine === 'ironbrew'
                   ? fsItem.obfuscatorEngine
                   : ('azt' as const),
               sizeBytes: fsItem.sizeBytes,

@@ -3,7 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import { DATA_DIR } from './config.ts';
 
-export type HostedObfuscatorEngine = 'azt' | 'catph' | 'mercury' | 'oxyfuscator' | 'cirus';
+export type HostedObfuscatorEngine =
+  | 'azt'
+  | 'catph'
+  | 'mercury'
+  | 'oxyfuscator'
+  | 'cirus'
+  | 'boronide'
+  | 'ironbrew';
 
 export function normalizeHostedEngine(raw: unknown): HostedObfuscatorEngine {
   if (
@@ -11,7 +18,9 @@ export function normalizeHostedEngine(raw: unknown): HostedObfuscatorEngine {
     raw === 'mercury' ||
     raw === 'azt' ||
     raw === 'oxyfuscator' ||
-    raw === 'cirus'
+    raw === 'cirus' ||
+    raw === 'boronide' ||
+    raw === 'ironbrew'
   ) {
     return raw;
   }
@@ -356,7 +365,9 @@ export function updateScriptSettings(
     updates.obfuscatorEngine === 'catph' ||
     updates.obfuscatorEngine === 'mercury' ||
     updates.obfuscatorEngine === 'oxyfuscator' ||
-    updates.obfuscatorEngine === 'cirus'
+    updates.obfuscatorEngine === 'cirus' ||
+    updates.obfuscatorEngine === 'boronide' ||
+    updates.obfuscatorEngine === 'ironbrew'
       ? { obfuscatorEngine: updates.obfuscatorEngine }
       : {}),
     updatedAt: new Date().toISOString(),

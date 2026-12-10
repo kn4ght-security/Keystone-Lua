@@ -437,7 +437,9 @@ export function registerScriptsRoutes(
       body.obfuscatorEngine === 'catph' ||
       body.obfuscatorEngine === 'mercury' ||
       body.obfuscatorEngine === 'oxyfuscator' ||
-      body.obfuscatorEngine === 'cirus'
+      body.obfuscatorEngine === 'cirus' ||
+      body.obfuscatorEngine === 'boronide' ||
+      body.obfuscatorEngine === 'ironbrew'
     ) {
       updates.obfuscatorEngine = body.obfuscatorEngine;
     }

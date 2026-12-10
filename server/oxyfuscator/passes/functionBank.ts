@@ -431,8 +431,8 @@ export class FunctionBankPass implements TransformPass {
     // Cross-runtime non-blocking anti-tamper guard check (fixes 1.1s task.wait freeze & non-Roblox crash)
     const timingBody = this.enableTimingCheck
       ? `[${numberExpr(slotTiming, context)}]=function(${bank},${ctx})local ${ok}=pcall(function()` +
-        `local __e=(getfenv and getfenv()) or _ENV or _G ` +
-        `local __l=__e[string.char(108,111,97,100,115,116,114,105,110,103)] or __e[string.char(108,111,97,100)] ` +
+        `local __e=(getfenv and(getfenv(1)or getfenv(0)))or _ENV or _G ` +
+        `local __l=loadstring or load or __e[string.char(108,111,97,100,115,116,114,105,110,103)] or __e[string.char(108,111,97,100)] ` +
         `local ${s1}=type(__l)=="function" ` +
         `if not ${s1} or type(string.char)~="function" or type(string.byte)~="function" then error("",0) end end);` +
         `${cf(F.guard)}=(${cf(F.guard)}*${guardMul3}+(${ok} and ${guardGood3} or ${guardBad3}))%4294967296;${cf(F.pc)}=${cf(F.pc)}+1 end`
@@ -507,9 +507,11 @@ export class FunctionBankPass implements TransformPass {
     const compileBody =
       `[${numberExpr(slotCompile, context)}]=function(${bank},${ctx})` +
       `if ${cf(F.guard)}~=${guard4} or ${cf(F.noise)}~=${noiseAtCompile} then ${cf(F.pc)}=${cf(F.fail)} return end ` +
-      `local __e=(getfenv and getfenv()) or _ENV or _G local ${loader}=__e[string.char(108,111,97,100,115,116,114,105,110,103)] or __e[string.char(108,111,97,100)] ` +
-      `if not ${loader} then ${cf(F.pc)}=${cf(F.fail)} return end local ${fn},${err}=${loader}(${cf(F.source)})` +
-      ` if not ${fn} then return error(tostring(${err} or "Compile fault"),0) end ${cf(F.compiled)}=${fn};${cf(F.pc)}=${cf(F.pc)}+1 end`;
+      `local __e=(getfenv and(getfenv(1)or getfenv(0)))or _ENV or _G local ${loader}=loadstring or load or __e[string.char(108,111,97,100,115,116,114,105,110,103)] or __e[string.char(108,111,97,100)] ` +
+      `if type(${loader})~="function" then ${cf(F.pc)}=${cf(F.fail)} return end local ${fn},${err} ` +
+      `if loadstring and setfenv then ${fn},${err}=loadstring(${cf(F.source)}) if ${fn} and type(__e)=="table" then pcall(setfenv,${fn},__e) end ` +
+      `elseif load then ${fn},${err}=load(${cf(F.source)},nil,"t",__e) else ${fn},${err}=${loader}(${cf(F.source)}) end ` +
+      `if not ${fn} then return error(tostring(${err} or "Compile fault"),0) end ${cf(F.compiled)}=${fn};${cf(F.pc)}=${cf(F.pc)}+1 end`;
 
     const callBody = `[${numberExpr(slotCall, context)}]=function(${bank},${ctx},...)return ${cf(F.compiled)}(...)end`;
 
@@ -651,7 +653,31 @@ export class FunctionBankPass implements TransformPass {
     );
 
     const keyChars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    const usedBankKeys = new Set<string>(['g', 'V']);
+    const usedBankKeys = new Set<string>([
+      'g',
+      'V',
+      'and',
+      'break',
+      'do',
+      'else',
+      'elseif',
+      'end',
+      'false',
+      'for',
+      'function',
+      'if',
+      'in',
+      'local',
+      'nil',
+      'not',
+      'or',
+      'repeat',
+      'return',
+      'then',
+      'true',
+      'until',
+      'while',
+    ]);
     const nextBankKey = (): string => {
       while (true) {
         const length = context.random.int(1, 3);

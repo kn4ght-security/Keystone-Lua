@@ -524,7 +524,7 @@ export function obfuscateCirus(
   const vRunner = genName();
 
   const parts: string[] = [];
-  parts.push(`local _z=getfenv and getfenv()or _ENV or _G;`);
+  parts.push(`local _z=(getfenv and(getfenv(1)or getfenv(0)))or _ENV or _G;`);
   parts.push(`local _r="${noiseBlob}";`);
   parts.push(`local function ${vErrFn}()error("runtime error-1202",0)end;`);
 
@@ -608,9 +608,8 @@ export function obfuscateCirus(
   // Compile decoded source & clear decoded string reference immediately
   parts.push(
     `local _ld=loadstring or load;if type(_ld)~="function" then ${vErrFn}() end;` +
-      `local _fn,_ce=_ld(_src,"@cirus");_src="";` +
-      `if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;` +
-      `if setfenv and type(_z)=="table" then pcall(setfenv,_fn,_z) end;` +
+      `local _fn,_ce;if loadstring and setfenv then _fn,_ce=loadstring(_src,"@cirus");if _fn and type(_z)=="table" then pcall(setfenv,_fn,_z) end elseif load then _fn,_ce=load(_src,"@cirus","t",_z) else _fn,_ce=_ld(_src,"@cirus") end;` +
+      `_src="";if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;` +
       `${vRunner}=_fn;`
   );
 
