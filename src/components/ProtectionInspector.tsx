@@ -1,6 +1,6 @@
 import { Check, Copy, ExternalLink, Laptop, RefreshCw, Smartphone } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { simulateLayer } from '../api';
+import { copyTextSafe, simulateLayer } from '../api';
 import type { AuthKeyItem, LayerSimulationResult, ScriptItem } from '../types';
 
 interface ProtectionInspectorProps {
@@ -90,10 +90,12 @@ export function ProtectionInspector({
   }
 
   function handleCopyPreview() {
-    if (!result?.preview || !navigator.clipboard) return;
-    navigator.clipboard.writeText(result.preview).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+    if (!result?.preview) return;
+    void copyTextSafe(result.preview).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      }
     });
   }
 

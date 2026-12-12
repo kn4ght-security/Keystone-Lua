@@ -1,6 +1,12 @@
 import { Check, Copy, FileCode2, ShieldCheck, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
-import { MAX_UPLOAD_BYTES, createLoadstringScript, formatBytes, snapshotPickedFile } from '../api';
+import {
+  MAX_UPLOAD_BYTES,
+  copyTextSafe,
+  createLoadstringScript,
+  formatBytes,
+  snapshotPickedFile,
+} from '../api';
 import type { AuthKeyItem, HostedObfuscatorEngine, ScriptItem } from '../types';
 
 interface CreateLoadstringPanelProps {
@@ -44,6 +50,7 @@ export function CreateLoadstringPanel({
   const [enableAntiEnvlog, setEnableAntiEnvlog] = useState(true);
   const [obfuscatorEngine, setObfuscatorEngine] = useState<HostedObfuscatorEngine>('azt');
   const [dragActive, setDragActive] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -94,20 +101,26 @@ export function CreateLoadstringPanel({
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
+    setReadingFile(true);
     try {
       const snapshotted = await snapshotPickedFile(file);
       setSelectedFile(snapshotted);
     } catch (err) {
       setSelectedFile(null);
       setError(err instanceof Error ? err.message : 'Could not read the selected file.');
+    } finally {
+      setReadingFile(false);
     }
   }
 
   async function onFileInputChange(e: ChangeEvent<HTMLInputElement>) {
     const input = e.target;
     const picked = input.files?.[0];
-    await handleFilePick(picked);
-    input.value = '';
+    try {
+      await handleFilePick(picked);
+    } finally {
+      input.value = '';
+    }
   }
 
   function onDrop(e: DragEvent<HTMLDivElement>) {
@@ -164,10 +177,11 @@ export function CreateLoadstringPanel({
   }
 
   function handleCopy(text: string, field: string) {
-    if (!navigator.clipboard) return;
-    navigator.clipboard.writeText(text).then(() => {
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 1600);
+    void copyTextSafe(text).then((ok) => {
+      if (ok) {
+        setCopiedField(field);
+        setTimeout(() => setCopiedField(null), 1600);
+      }
     });
   }
 
@@ -274,9 +288,8 @@ export function CreateLoadstringPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".lua,.luau,.txt"
               onChange={onFileInputChange}
-              className="hidden"
+              className="sr-only"
               id="lua-file-upload"
             />
 
@@ -324,7 +337,7 @@ export function CreateLoadstringPanel({
                   htmlFor="lua-file-upload"
                   className="px-4 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  Browse File
+                  {readingFile ? 'Reading File...' : 'Browse File'}
                 </label>
               </div>
             )}
@@ -442,10 +455,10 @@ export function CreateLoadstringPanel({
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || readingFile}
               className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 self-start sm:self-end"
             >
-              {submitting ? 'Generating...' : 'Generate Loadstring'}
+              {readingFile ? 'Reading File...' : submitting ? 'Generating...' : 'Generate Loadstring'}
             </button>
           </div>
         </div>

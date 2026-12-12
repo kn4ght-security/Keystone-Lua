@@ -8,6 +8,7 @@ import {
 } from 'react';
 import {
   MAX_UPLOAD_BYTES,
+  copyTextSafe,
   fetchFullObfuscatedBlob,
   fetchFullObfuscatedCode,
   formatBytes,
@@ -68,6 +69,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
   const [enableAntiDump, setEnableAntiDump] = useState(true);
   const [enableAntiEnvlog, setEnableAntiEnvlog] = useState(true);
 
+  const [readingFile, setReadingFile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [exportingAction, setExportingAction] = useState<'copy' | 'download' | 'host' | null>(null);
@@ -97,20 +99,26 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
       if (fileRef.current) fileRef.current.value = '';
       return;
     }
+    setReadingFile(true);
     try {
       const snapshotted = await snapshotPickedFile(file);
       setSelectedFile(snapshotted);
     } catch (err) {
       setSelectedFile(null);
       setError(err instanceof Error ? err.message : 'Could not read the selected file.');
+    } finally {
+      setReadingFile(false);
     }
   }
 
   async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     const input = e.target;
     const picked = input.files?.[0];
-    await handleFilePick(picked);
-    input.value = '';
+    try {
+      await handleFilePick(picked);
+    } finally {
+      input.value = '';
+    }
   }
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
@@ -174,12 +182,15 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
   }
 
   async function handleCopyOutput() {
-    if (!result || !navigator.clipboard) return;
+    if (!result) return;
     setError(null);
     setExportingAction('copy');
     try {
       const fullCode = await fetchFullObfuscatedCode(token, result);
-      await navigator.clipboard.writeText(fullCode);
+      const ok = await copyTextSafe(fullCode);
+      if (!ok) {
+        throw new Error('Clipboard access was denied by this browser. Use Download .lua instead.');
+      }
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch (err) {
@@ -199,10 +210,11 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
       const a = document.createElement('a');
       a.href = url;
       a.download = `obfuscated-${result.engine}.lua`;
+      a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 15_000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to download obfuscated .lua file.');
     } finally {
@@ -294,9 +306,8 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
             <input
               ref={fileRef}
               type="file"
-              accept=".lua,.luau,.txt"
               onChange={handleFileSelect}
-              className="hidden"
+              className="sr-only"
               id="obfuscator-file-input"
             />
 
@@ -344,7 +355,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                   htmlFor="obfuscator-file-input"
                   className="px-4 py-2 text-xs font-medium text-slate-100 bg-[#171D2B] border border-[#252E42] rounded-lg hover:border-slate-500 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  Browse File
+                  {readingFile ? 'Reading File...' : 'Browse File'}
                 </label>
               </div>
             )}
@@ -742,10 +753,10 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           </span>
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || readingFile}
             className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
-            {busy ? 'Obfuscating...' : 'Obfuscate Lua'}
+            {readingFile ? 'Reading File...' : busy ? 'Obfuscating...' : 'Obfuscate Lua'}
           </button>
         </div>
       </form>

@@ -22,6 +22,7 @@ import {
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   clearPersistedAuthSession,
+  copyTextSafe,
   deleteScript,
   exchangeFirebaseIdToken,
   fetchAccessLogs,
@@ -404,7 +405,6 @@ function WorkspaceApp() {
   }
 
   function handleCopyLoadstring(script: ScriptItem) {
-    if (!navigator.clipboard) return;
     const matchingKey = keys.find(
       (k) => k.active && (k.scriptId === 'ALL' || k.scriptId === script.id)
     )?.key;
@@ -412,9 +412,11 @@ function WorkspaceApp() {
       script.requireAuth && matchingKey
         ? `script_key = "${matchingKey}"\nloadstring(game:HttpGet("${script.endpointUrl}?key=" .. tostring(script_key)))()`
         : script.loadstring;
-    navigator.clipboard.writeText(snippet).then(() => {
-      setCopiedScriptId(script.id);
-      setTimeout(() => setCopiedScriptId(null), 1500);
+    void copyTextSafe(snippet).then((ok) => {
+      if (ok) {
+        setCopiedScriptId(script.id);
+        setTimeout(() => setCopiedScriptId(null), 1500);
+      }
     });
   }
 

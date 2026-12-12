@@ -1,6 +1,6 @@
 import { Check, Copy, KeyRound, RotateCcw, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { createKey, deleteKey, updateKey } from '../api';
+import { copyTextSafe, createKey, deleteKey, updateKey } from '../api';
 import {
   deleteAuthKeyFromFirestore,
   saveAuthKeyToFirestore,
@@ -56,10 +56,11 @@ export function KeysManagerPanel({
   }
 
   function copyKey(keyObj: AuthKeyItem) {
-    if (!navigator.clipboard) return;
-    navigator.clipboard.writeText(keyObj.key).then(() => {
-      setCopiedId(keyObj.id);
-      setTimeout(() => setCopiedId(null), 1500);
+    void copyTextSafe(keyObj.key).then((ok) => {
+      if (ok) {
+        setCopiedId(keyObj.id);
+        setTimeout(() => setCopiedId(null), 1500);
+      }
     });
   }
 

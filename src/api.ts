@@ -24,33 +24,214 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-async function readFileBytesSafe(file: File): Promise<Uint8Array> {
-  try {
-    return new Uint8Array(await file.arrayBuffer());
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const lower = msg.toLowerCase();
-    if (
-      lower.includes('could not be read') ||
-      lower.includes('permission') ||
-      lower.includes('notreadableerror')
-    ) {
-      throw new Error(
-        'Selected file could not be read because temporary file access expired. Please re-select the file and try again.'
-      );
+const snapshottedFiles = new WeakSet<File>();
+
+function isFilePermissionOrReadError(err: unknown): boolean {
+  const name = err instanceof Error ? err.name.toLowerCase() : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    name.includes('notreadable') ||
+    name.includes('security') ||
+    msg.includes('could not be read') ||
+    msg.includes('permission') ||
+    msg.includes('notreadable') ||
+    msg.includes('not found') ||
+    msg.includes('err_access_denied') ||
+    msg.includes('err_upload_file_changed')
+  );
+}
+
+function readViaFileReaderArrayBuffer(file: File): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('FileReader unavailable'));
+      return;
     }
-    throw err instanceof Error ? err : new Error(msg);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(new Uint8Array(reader.result));
+      } else {
+        reject(new Error('FileReader did not return an ArrayBuffer'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('FileReader arrayBuffer failed'));
+    reader.onabort = () => reject(new Error('FileReader aborted'));
+    try {
+      reader.readAsArrayBuffer(file);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function readViaFileReaderText(file: File): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      reject(new Error('FileReader unavailable'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(new TextEncoder().encode(reader.result));
+      } else {
+        reject(new Error('FileReader did not return text'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('FileReader text failed'));
+    reader.onabort = () => reject(new Error('FileReader aborted'));
+    try {
+      reader.readAsText(file, 'utf-8');
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function readViaBlobObjectUrl(file: File): Promise<Uint8Array> {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new Error('Object URL unavailable');
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Object URL fetch failed (${res.status})`);
+    return new Uint8Array(await res.arrayBuffer());
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
+async function readViaReadableStream(file: File): Promise<Uint8Array> {
+  if (typeof file.stream !== 'function') {
+    throw new Error('Blob.stream unavailable');
+  }
+  const reader = file.stream().getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return combined;
+}
+
+async function attemptReadBytesOnce(file: File, includeAllFallbacks: boolean): Promise<Uint8Array> {
+  const strategies: Array<() => Promise<Uint8Array>> = [
+    async () => new Uint8Array(await file.arrayBuffer()),
+    () => readViaFileReaderArrayBuffer(file),
+    async () => new Uint8Array(await new Response(file).arrayBuffer()),
+  ];
+
+  if (includeAllFallbacks) {
+    strategies.push(
+      () => readViaBlobObjectUrl(file),
+      () => readViaReadableStream(file)
+    );
+    if (file.size <= 10 * 1024 * 1024) {
+      strategies.push(() => readViaFileReaderText(file));
+    }
+  }
+
+  let lastErr: unknown = null;
+  for (const run of strategies) {
+    try {
+      const bytes = await run();
+      if (bytes.byteLength > 0 || file.size === 0) {
+        return bytes;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'Failed to read file'));
+}
+
+async function readFileBytesSafe(file: File): Promise<Uint8Array> {
+  const retryDelaysMs = [0, 250, 600];
+  let lastErr: unknown = null;
+
+  for (let pass = 0; pass < retryDelaysMs.length; pass++) {
+    const delay = retryDelaysMs[pass];
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
+    }
+    try {
+      return await attemptReadBytesOnce(file, pass === 0 || pass === retryDelaysMs.length - 1);
+    } catch (err) {
+      lastErr = err;
+      if (!isFilePermissionOrReadError(err) && pass === 0) {
+        break;
+      }
+    }
+  }
+
+  if (isFilePermissionOrReadError(lastErr)) {
+    throw new Error(
+      'Your browser could not read this file from its current folder (common with Google Drive, cloud folders, or some Android file managers). Save or copy it to your local Downloads folder and pick it from Files, or paste the Lua code below.'
+    );
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'Failed to read selected file.'));
+}
+
 export async function snapshotPickedFile(file: File): Promise<File> {
+  if (snapshottedFiles.has(file)) {
+    return file;
+  }
   const bytes = await readFileBytesSafe(file);
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  return new File([copy.buffer], file.name, {
+  const buffered = new File([copy.buffer], file.name, {
     type: file.type || 'text/plain',
     lastModified: file.lastModified || Date.now(),
   });
+  snapshottedFiles.add(buffered);
+  return buffered;
+}
+
+export async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback (handles iframe/mobile WebView restrictions)
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-9999px';
+  textarea.style.left = '-9999px';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
 }
 
 async function readJsonSafe<T>(res: Response): Promise<T> {
@@ -332,17 +513,19 @@ async function uploadInChunks(
     const end = Math.min(payloadBytes.byteLength, start + CHUNK_SIZE_BYTES);
     const slice = payloadBytes.slice(start, end);
 
-    const chunkRes = await fetch('/api/scripts/upload-chunk', {
-      method: 'POST',
-      headers: authHeaders(token, {
-        'Content-Type': 'application/octet-stream',
-        'X-Upload-Id': uploadId,
-        'X-Chunk-Index': String(i),
-        'X-Total-Chunks': String(totalChunks),
-      }),
-      body: slice,
-    });
-    const chunkData = await readJsonSafe<{ error?: string }>(chunkRes);
+    const { res: chunkRes, data: chunkData } = await fetchJsonWithRetry<{ error?: string }>(
+      '/api/scripts/upload-chunk',
+      {
+        method: 'POST',
+        headers: authHeaders(token, {
+          'Content-Type': 'application/octet-stream',
+          'X-Upload-Id': uploadId,
+          'X-Chunk-Index': String(i),
+          'X-Total-Chunks': String(totalChunks),
+        }),
+        body: slice,
+      }
+    );
     if (!chunkRes.ok) {
       throw new Error(chunkData.error || `Failed uploading chunk ${i + 1}`);
     }
@@ -562,17 +745,19 @@ async function uploadRawChunks(
       `Uploading chunk ${i + 1} of ${totalChunks}...`
     );
 
-    const chunkRes = await fetch('/api/scripts/upload-chunk', {
-      method: 'POST',
-      headers: authHeaders(token, {
-        'Content-Type': 'application/octet-stream',
-        'X-Upload-Id': uploadId,
-        'X-Chunk-Index': String(i),
-        'X-Total-Chunks': String(totalChunks),
-      }),
-      body: slice,
-    });
-    const chunkData = await readJsonSafe<{ error?: string }>(chunkRes);
+    const { res: chunkRes, data: chunkData } = await fetchJsonWithRetry<{ error?: string }>(
+      '/api/scripts/upload-chunk',
+      {
+        method: 'POST',
+        headers: authHeaders(token, {
+          'Content-Type': 'application/octet-stream',
+          'X-Upload-Id': uploadId,
+          'X-Chunk-Index': String(i),
+          'X-Total-Chunks': String(totalChunks),
+        }),
+        body: slice,
+      }
+    );
     if (!chunkRes.ok) {
       throw new Error(chunkData.error || `Failed uploading chunk ${i + 1}`);
     }
