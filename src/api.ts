@@ -504,7 +504,7 @@ export async function fetchAccessLogs(token: string): Promise<AccessLogItem[]> {
 export async function simulateLayer(
   token: string,
   scriptId: string,
-  payload: { layer: 'layer1' | 'bootstrap' | 'wrapper' | 'payload'; scriptKey?: string; hwid?: string }
+  payload: { layer: 'layer1' | 'payload'; scriptKey?: string; hwid?: string }
 ): Promise<LayerSimulationResult> {
   const res = await fetch(`/api/inspector/${encodeURIComponent(scriptId)}/simulate`, {
     method: 'POST',

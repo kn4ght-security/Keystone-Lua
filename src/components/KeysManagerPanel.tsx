@@ -160,7 +160,7 @@ export function KeysManagerPanel({
             <KeyRound className="w-7 h-7 text-slate-500 mx-auto" />
             <p className="text-sm font-medium text-slate-200">No auth keys issued yet</p>
             <p className="text-xs text-slate-400">
-              Create a key above to authenticate protected Layer 2 and Layer 3 Lua executions.
+              Create a key above to authenticate protected Full Obfuscated Script executions.
             </p>
           </div>
         ) : (

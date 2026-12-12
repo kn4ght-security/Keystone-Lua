@@ -56,7 +56,7 @@ export interface AccessLogItem {
 }
 
 export interface LayerSimulationResult {
-  layer: 'layer1' | 'bootstrap' | 'wrapper' | 'payload';
+  layer: 'layer1' | 'payload';
   httpStatus: number;
   contentType?: string;
   preview: string;

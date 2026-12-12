@@ -2,8 +2,6 @@ import type { Express, RequestHandler } from 'express';
 import {
   buildFullObfuscatedScriptForEngine,
   buildLoadstringCode,
-  getBootstrapPayload,
-  getLoaderWrapperPayload,
   render403UnauthorizedHtml,
 } from '../luaObfuscator.ts';
 import { MercuryApiError } from '../mercuryRunner.ts';
@@ -114,13 +112,7 @@ export function registerKeysAndLogsRoutes(
       scriptKey?: unknown;
       hwid?: unknown;
     };
-    const layer =
-      body.layer === 'layer1' ||
-      body.layer === 'bootstrap' ||
-      body.layer === 'wrapper' ||
-      body.layer === 'payload'
-        ? body.layer
-        : 'payload';
+    const layer = body.layer === 'layer1' ? 'layer1' : 'payload';
     const origin = getRequestOrigin(req);
 
     if (layer === 'layer1') {
@@ -141,23 +133,6 @@ export function registerKeysAndLogsRoutes(
       return;
     }
 
-    if (layer === 'bootstrap') {
-      const bootstrap = await getBootstrapPayload({
-        origin,
-        scriptId: script.id,
-        requireAuth: script.requireAuth,
-        engine: script.obfuscatorEngine,
-        enableAntiEnvlog: script.enableAntiEnvlog !== false,
-      });
-      res.json({
-        layer: 'bootstrap',
-        httpStatus: 200,
-        contentType: 'text/plain; charset=utf-8',
-        preview: bootstrap.code,
-      });
-      return;
-    }
-
     let keyLabel = 'Public Access';
     if (script.requireAuth) {
       const providedKey = typeof body.scriptKey === 'string' ? body.scriptKey : undefined;
@@ -174,23 +149,6 @@ export function registerKeysAndLogsRoutes(
         return;
       }
       keyLabel = authCheck.keyRecord?.label || 'Verified Key';
-    }
-
-    if (layer === 'wrapper') {
-      const wrapper = await getLoaderWrapperPayload({
-        origin,
-        scriptId: script.id,
-        requireAuth: script.requireAuth,
-        engine: script.obfuscatorEngine,
-        enableAntiEnvlog: script.enableAntiEnvlog !== false,
-      });
-      res.json({
-        layer: 'wrapper',
-        httpStatus: 200,
-        contentType: 'text/plain; charset=utf-8',
-        preview: wrapper.code,
-      });
-      return;
     }
 
     const source = getScriptSource(script.id);

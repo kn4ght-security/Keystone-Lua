@@ -12,7 +12,7 @@ interface ProtectionInspectorProps {
   onGoCreate: () => void;
 }
 
-type InspectorTab = 'payload' | 'bootstrap' | 'wrapper' | 'layer1';
+type InspectorTab = 'payload' | 'layer1';
 
 function formatEngineName(engine?: ScriptItem['obfuscatorEngine']): string {
   if (engine === 'mercury') return 'Mercury';
@@ -102,8 +102,8 @@ export function ProtectionInspector({
       <div className="bg-[#121722] border border-[#252E42] rounded-xl p-10 text-center space-y-3">
         <h2 className="text-lg font-semibold text-slate-100">No scripts in vault yet</h2>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Create a script first to inspect its 403 Unauthorized Endpoint, Bootstrap, Loader Wrapper,
-          and full obfuscated script delivery.
+          Create a script first to inspect its 403 Unauthorized Endpoint and full obfuscated script
+          delivery.
         </p>
         <button
           type="button"
@@ -158,28 +158,6 @@ export function ProtectionInspector({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('bootstrap')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'bootstrap'
-                ? 'bg-[#171D2B] text-sky-400'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            2 · Bootstrap
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('wrapper')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'wrapper'
-                ? 'bg-[#171D2B] text-sky-400'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            3 · Loader Wrapper
-          </button>
-          <button
-            type="button"
             onClick={() => setActiveTab('layer1')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'layer1'
@@ -187,41 +165,35 @@ export function ProtectionInspector({
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            4 · 403 Endpoint
+            2 · 403 Endpoint
           </button>
         </div>
       </div>
 
-      {/* Lua Stage Previews: Full Obfuscated Script / Bootstrap / Loader Wrapper */}
+      {/* Full Obfuscated Script Preview (403 Endpoint = Full Obfuscated Script) */}
       {activeTab !== 'layer1' && (
         <div className="bg-[#121722] border border-[#252E42] rounded-xl p-6 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#252E42]">
             <div>
               <h3 className="text-lg font-semibold text-slate-100">
-                {activeTab === 'bootstrap'
-                  ? 'Stage 1 · Bootstrap (Loader Wrapper)'
-                  : activeTab === 'wrapper'
-                    ? 'Stage 2 · Loader Wrapper'
-                    : `Stage 3 · Full Obfuscated Script (${engineName})`}
+                Full Obfuscated Script ({engineName})
               </h3>
               <p className="text-xs text-slate-400 mt-1">
-                {activeTab === 'bootstrap'
-                  ? `Served to authorized Lua clients at ${activeScript.endpointUrl}. Compact protected loader wrapper armed with Anti-Tamper, Anti-Hook, Anti-Dump${activeScript.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} runtime guards.`
-                  : activeTab === 'wrapper'
-                    ? `Compact protected loader wrapper armed with Anti-Tamper, Anti-Hook, Anti-Dump${activeScript.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards${activeScript.requireAuth ? ' and script_key/HWID authorization checks' : ''}.`
-                    : activeScript.obfuscatorEngine === 'mercury'
-                      ? 'Serves the clean full script compiled via the Mercury Obfuscator API (maximum preset, Roblox target, no extra layer guards).'
-                      : activeScript.obfuscatorEngine === 'oxyfuscator'
-                        ? 'Serves the clean full script compiled with Oxyfuscator (LZ compression & Base85, no extra layer guards).'
-                        : activeScript.obfuscatorEngine === 'cirus'
-                          ? 'Serves the clean full script compiled with Cirus Obfuscator (2-line state-machine wrapper with Luau buffer decode, no extra layer guards).'
-                          : activeScript.obfuscatorEngine === 'boronide'
-                            ? 'Serves the clean full script compiled with Boronide Obfuscator (patched Dual-XOR Luau VM, opcode chunk stream, and Luau buffer decoding).'
-                            : activeScript.obfuscatorEngine === 'ironbrew'
-                              ? 'Serves the clean full script compiled with IronBrew 2 (patched binary-tree Luau VM, Chunk[4] line info, and Luau buffer decoding).'
-                              : activeScript.obfuscatorEngine === 'catph'
-                                ? 'Serves the clean full script compiled with Catph CustomVM, StringXOR, and ConstantArray (no extra layer guards).'
-                                : 'Serves the clean full script compiled with AZT Obfuscator 512-bit RC4 VM (no extra layer guards).'}
+                Served directly at <span className="font-mono text-slate-200">{activeScript.endpointUrl}</span>{' '}
+                to authorized Lua clients (browsers receive 403){activeScript.enableAntiEnvlog !== false ? ' with Anti-Envlog hidden inside the obfuscated payload' : ''}.{' '}
+                {activeScript.obfuscatorEngine === 'mercury'
+                  ? 'Compiled via the Mercury Obfuscator API (maximum preset, Roblox target).'
+                  : activeScript.obfuscatorEngine === 'oxyfuscator'
+                    ? 'Compiled with Oxyfuscator (LZ compression & Base85).'
+                    : activeScript.obfuscatorEngine === 'cirus'
+                      ? 'Compiled with Cirus Obfuscator (state-machine wrapper with Luau buffer decode).'
+                      : activeScript.obfuscatorEngine === 'boronide'
+                        ? 'Compiled with Boronide Obfuscator (Dual-XOR Luau VM & Luau buffer decoding).'
+                        : activeScript.obfuscatorEngine === 'ironbrew'
+                          ? 'Compiled with IronBrew 2 (binary-tree Luau VM & Luau buffer decoding).'
+                          : activeScript.obfuscatorEngine === 'catph'
+                            ? 'Compiled with Catph CustomVM, StringXOR, and ConstantArray.'
+                            : 'Compiled with AZT Obfuscator 512-bit RC4 VM.'}
               </p>
             </div>
             <button
@@ -235,7 +207,7 @@ export function ProtectionInspector({
             </button>
           </div>
 
-          {activeScript.requireAuth && activeTab !== 'bootstrap' && (
+          {activeScript.requireAuth && (
             <div className="flex flex-col md:flex-row md:items-end gap-3 p-4 bg-[#0B0E14] border border-[#252E42] rounded-lg">
               <div className="flex-1">
                 <label htmlFor="sim-key-input" className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -281,11 +253,7 @@ export function ProtectionInspector({
                 disabled={loading}
                 className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap shrink-0"
               >
-                {loading
-                  ? 'Verifying...'
-                  : activeTab === 'wrapper'
-                    ? 'Verify & Render Wrapper'
-                    : 'Verify & Render Script'}
+                {loading ? 'Verifying...' : 'Verify & Render Script'}
               </button>
             </div>
           )}
@@ -302,24 +270,14 @@ export function ProtectionInspector({
               <span className="text-slate-500">·</span>
               <span className="text-slate-300">
                 {result.httpStatus === 200
-                  ? activeTab === 'bootstrap'
-                    ? 'Protected Bootstrap loader wrapper ready'
-                    : activeTab === 'wrapper'
-                      ? 'Verified — Protected Loader Wrapper ready'
-                      : 'Verified — Full Obfuscated Script delivered'
+                  ? 'Verified — Full Obfuscated Script delivered'
                   : result.error || 'Rejected by Protected Endpoint'}
               </span>
             </div>
           )}
 
           <pre className="p-4 bg-[#080B10] border border-[#252E42] rounded-lg font-mono text-xs leading-relaxed text-slate-200 overflow-x-auto max-h-[540px]">
-            {loading
-              ? activeTab === 'bootstrap'
-                ? 'Preparing bootstrap loader wrapper...'
-                : activeTab === 'wrapper'
-                  ? 'Preparing protected loader wrapper...'
-                  : 'Compiling obfuscated script...'
-              : result?.preview || ''}
+            {loading ? 'Compiling obfuscated script...' : result?.preview || ''}
           </pre>
         </div>
       )}

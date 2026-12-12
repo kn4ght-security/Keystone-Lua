@@ -410,7 +410,7 @@ function WorkspaceApp() {
     )?.key;
     const snippet =
       script.requireAuth && matchingKey
-        ? `script_key = "${matchingKey}"\nloadstring(game:HttpGet("${script.endpointUrl}"))()`
+        ? `script_key = "${matchingKey}"\nloadstring(game:HttpGet("${script.endpointUrl}?key=" .. tostring(script_key)))()`
         : script.loadstring;
     navigator.clipboard.writeText(snippet).then(() => {
       setCopiedScriptId(script.id);
@@ -1052,14 +1052,14 @@ function WorkspaceApp() {
                               <td className="py-3 px-4 font-mono text-slate-200 whitespace-nowrap">
                                 {log.layer === 'layer1_403'
                                   ? '403 Endpoint'
-                                  : log.layer === 'layer2_bootstrap'
-                                    ? 'Bootstrap'
-                                    : log.layer === 'layer3_wrapper'
-                                      ? 'Loader Wrapper'
-                                      : log.layer === 'protected_payload'
-                                        ? 'Full Script'
-                                        : log.layer === 'auth_denied'
-                                          ? 'Auth Denied'
+                                  : log.layer === 'protected_payload'
+                                    ? 'Full Obfuscated Script'
+                                    : log.layer === 'auth_denied'
+                                      ? 'Auth Denied'
+                                      : log.layer === 'layer2_bootstrap'
+                                        ? 'Legacy Bootstrap'
+                                        : log.layer === 'layer3_wrapper'
+                                          ? 'Legacy Wrapper'
                                           : log.layer}
                               </td>
                               <td className="py-3 px-4 text-slate-400 max-w-[200px] truncate">

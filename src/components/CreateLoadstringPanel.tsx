@@ -69,7 +69,7 @@ export function CreateLoadstringPanel({
 
   const displayedLoadstring = generated
     ? generated.requireAuth && activeMatchingKey
-      ? `script_key = "${activeMatchingKey}"\nloadstring(game:HttpGet("${generated.endpointUrl}"))()`
+      ? `script_key = "${activeMatchingKey}"\nloadstring(game:HttpGet("${generated.endpointUrl}?key=" .. tostring(script_key)))()`
       : generated.loadstring
     : '';
 
@@ -576,18 +576,7 @@ export function CreateLoadstringPanel({
                   Unauthorized Endpoint page.
                 </p>
                 <p>
-                  02. <span className="text-slate-200">Bootstrap (Loader Wrapper)</span> —
-                  Authorized Lua clients receive a compact loader wrapper armed with Anti-Tamper,
-                  Anti-Hook, Anti-Dump
-                  {generated.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards.
-                </p>
-                <p>
-                  03. <span className="text-slate-200">Loader Wrapper</span> — Enforces runtime
-                  integrity protections
-                  {generated.requireAuth ? ' alongside script_key & HWID authorization' : ''}.
-                </p>
-                <p>
-                  04.{' '}
+                  02.{' '}
                   <span className="text-slate-200">
                     Full Obfuscated Script (
                     {generated.obfuscatorEngine === 'mercury'
@@ -605,8 +594,12 @@ export function CreateLoadstringPanel({
                                 : 'AZT Obfuscator'}
                     )
                   </span>{' '}
-                  — Executes the clean obfuscated script (without extra runtime guard layers) with
-                  caller environment and return propagation.
+                  — Delivered directly from the endpoint with zero extra hops
+                  {generated.requireAuth ? ', script_key verification' : ''}
+                  {generated.enableAntiEnvlog !== false
+                    ? ', and Anti-Envlog hidden inside the obfuscated payload'
+                    : ''}
+                  .
                 </p>
               </div>
             </div>

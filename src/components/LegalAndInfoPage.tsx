@@ -104,8 +104,7 @@ export function LegalAndInfoPage({
               Keystone Lua is a high-speed Lua &amp; Luau script hosting, obfuscation, and
               hardware-bound licensing platform built around a layered loader pipeline:{' '}
               <span className="text-slate-100 font-medium">
-                403 Endpoint &rarr; Obfuscated Bootstrap &rarr; Obfuscated Loader Wrapper &rarr;
-                Full Obfuscated Script
+                403 Endpoint &rarr; Full Obfuscated Script
               </span>
               .
             </p>
@@ -167,34 +166,23 @@ export function LegalAndInfoPage({
                   02
                 </span>
                 <div>
-                  <p className="font-medium text-slate-100">Client Check &amp; Protected Bootstrap</p>
+                  <p className="font-medium text-slate-100">
+                    403 Endpoint &amp; Direct Full Obfuscated Script Delivery
+                  </p>
                   <p className="text-xs text-slate-400 mt-1">
                     Incoming requests to{' '}
                     <code className="font-mono text-slate-200">/loader/V1/public/:id.lua</code> are
                     inspected in memory. Browser navigations receive HTTP 403 HTML; authorized Lua
-                    clients receive a compact protected loader wrapper.
+                    clients verify{' '}
+                    <code className="font-mono text-slate-200">script_key</code> (when enabled) and
+                    receive the Full Obfuscated Script directly with Anti-Envlog hidden inside the
+                    obfuscated payload.
                   </p>
                 </div>
               </div>
               <div className="py-4 flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6">
                 <span className="font-mono tabular-nums text-xs font-semibold text-sky-400 shrink-0 w-10">
                   03
-                </span>
-                <div>
-                  <p className="font-medium text-slate-100">
-                    Loader Wrapper &amp; Hardware-Bound <code className="font-mono">script_key</code> Verification
-                  </p>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Runtime guards verify client integrity before Stage 3 executes the clean full
-                    obfuscated script. When key auth is enabled,{' '}
-                    <code className="font-mono text-slate-200">script_key</code> and client HWID are
-                    verified prior to execution.
-                  </p>
-                </div>
-              </div>
-              <div className="py-4 flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6">
-                <span className="font-mono tabular-nums text-xs font-semibold text-sky-400 shrink-0 w-10">
-                  04
                 </span>
                 <div>
                   <p className="font-medium text-slate-100">
@@ -318,7 +306,7 @@ export function LegalAndInfoPage({
                   Protected Mode (With script_key)
                 </p>
                 <pre className="p-4 bg-[#0B0E14] border border-[#252E42] rounded-lg font-mono text-xs text-slate-200 overflow-x-auto">
-                  {`script_key = "KSL-XXXXXX-XXXXXX-XXXXXX"\nloadstring(game:HttpGet("https://your-domain/loader/V1/public/ScriptId.lua"))()`}
+                  {`script_key = "KSL-XXXXXX-XXXXXX-XXXXXX"\nloadstring(game:HttpGet("https://your-domain/loader/V1/public/ScriptId.lua?key=" .. tostring(script_key)))()`}
                 </pre>
               </div>
               <div className="space-y-2">
