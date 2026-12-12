@@ -24,6 +24,35 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+async function readFileBytesSafe(file: File): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const lower = msg.toLowerCase();
+    if (
+      lower.includes('could not be read') ||
+      lower.includes('permission') ||
+      lower.includes('notreadableerror')
+    ) {
+      throw new Error(
+        'Selected file could not be read because temporary file access expired. Please re-select the file and try again.'
+      );
+    }
+    throw err instanceof Error ? err : new Error(msg);
+  }
+}
+
+export async function snapshotPickedFile(file: File): Promise<File> {
+  const bytes = await readFileBytesSafe(file);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new File([copy.buffer], file.name, {
+    type: file.type || 'text/plain',
+    lastModified: file.lastModified || Date.now(),
+  });
+}
+
 async function readJsonSafe<T>(res: Response): Promise<T> {
   const raw = await res.text();
   const trimmed = raw.trim();
@@ -356,8 +385,9 @@ export async function createLoadstringScript(
     if (payload.file.size > MAX_UPLOAD_BYTES) {
       throw new Error('File exceeds the 40 MB maximum limit.');
     }
-    if (payload.file.size > CHUNK_SIZE_BYTES) {
-      const buf = new Uint8Array(await payload.file.arrayBuffer());
+    const safeFile = await snapshotPickedFile(payload.file);
+    if (safeFile.size > CHUNK_SIZE_BYTES) {
+      const buf = await readFileBytesSafe(safeFile);
       return uploadInChunks(token, buf, {
         name: payload.name,
         description: payload.description,
@@ -365,7 +395,7 @@ export async function createLoadstringScript(
         obfuscatorEngine: payload.obfuscatorEngine,
         enableAntiEnvlog: payload.enableAntiEnvlog,
         sourceType: 'uploaded',
-        originalFilename: payload.file.name,
+        originalFilename: safeFile.name,
       });
     }
 
@@ -375,7 +405,7 @@ export async function createLoadstringScript(
     form.append('requireAuth', String(payload.requireAuth));
     form.append('obfuscatorEngine', payload.obfuscatorEngine);
     form.append('enableAntiEnvlog', String(payload.enableAntiEnvlog));
-    form.append('file', payload.file);
+    form.append('file', safeFile);
     const res = await fetch('/api/scripts', {
       method: 'POST',
       headers: authHeaders(token),
@@ -575,8 +605,9 @@ export async function obfuscateLuaCode(
       throw new Error('Selected Lua file is empty.');
     }
 
-    if (payload.file.size > CHUNK_SIZE_BYTES) {
-      const buf = new Uint8Array(await payload.file.arrayBuffer());
+    const safeFile = await snapshotPickedFile(payload.file);
+    if (safeFile.size > CHUNK_SIZE_BYTES) {
+      const buf = await readFileBytesSafe(safeFile);
       const uploadId = await uploadRawChunks(token, buf, onProgress);
       onProgress?.(90, 'Obfuscating uploaded script...');
 
@@ -605,7 +636,7 @@ export async function obfuscateLuaCode(
 
     onProgress?.(50, 'Uploading & obfuscating file...');
     const form = new FormData();
-    form.append('file', payload.file);
+    form.append('file', safeFile);
     form.append('engine', payload.engine);
     if (payload.seed) form.append('seed', payload.seed);
     if (payload.preset) form.append('preset', payload.preset);

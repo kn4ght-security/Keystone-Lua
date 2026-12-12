@@ -1,6 +1,6 @@
 import { Check, Copy, FileCode2, ShieldCheck, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
-import { MAX_UPLOAD_BYTES, createLoadstringScript, formatBytes } from '../api';
+import { MAX_UPLOAD_BYTES, createLoadstringScript, formatBytes, snapshotPickedFile } from '../api';
 import type { AuthKeyItem, HostedObfuscatorEngine, ScriptItem } from '../types';
 
 interface CreateLoadstringPanelProps {
@@ -77,7 +77,7 @@ export function CreateLoadstringPanel({
   const activePayloadBytes = selectedFile ? selectedFile.size : pastedByteLength;
   const sizePercent = Math.min(100, (activePayloadBytes / MAX_UPLOAD_BYTES) * 100);
 
-  function handleFilePick(file: File | undefined) {
+  async function handleFilePick(file: File | undefined) {
     setError(null);
     if (!file) return;
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -85,24 +85,35 @@ export function CreateLoadstringPanel({
         `File "${file.name}" is ${formatBytes(file.size)}, which exceeds the 40 MB maximum limit.`
       );
       setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
     if (file.size === 0) {
       setError('Uploaded file is empty.');
       setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
-    setSelectedFile(file);
+    try {
+      const snapshotted = await snapshotPickedFile(file);
+      setSelectedFile(snapshotted);
+    } catch (err) {
+      setSelectedFile(null);
+      setError(err instanceof Error ? err.message : 'Could not read the selected file.');
+    }
   }
 
-  function onFileInputChange(e: ChangeEvent<HTMLInputElement>) {
-    handleFilePick(e.target.files?.[0]);
+  async function onFileInputChange(e: ChangeEvent<HTMLInputElement>) {
+    const input = e.target;
+    const picked = input.files?.[0];
+    await handleFilePick(picked);
+    input.value = '';
   }
 
   function onDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
     setDragActive(false);
-    handleFilePick(e.dataTransfer.files?.[0]);
+    void handleFilePick(e.dataTransfer.files?.[0]);
   }
 
   async function handleSubmit(e: FormEvent) {

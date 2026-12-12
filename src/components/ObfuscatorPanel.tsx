@@ -12,6 +12,7 @@ import {
   fetchFullObfuscatedCode,
   formatBytes,
   obfuscateLuaCode,
+  snapshotPickedFile,
 } from '../api';
 import type {
   BoronidePreset,
@@ -79,7 +80,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
   const activePayloadBytes = selectedFile ? selectedFile.size : pastedBytes;
   const sizePercent = Math.min(100, (activePayloadBytes / MAX_UPLOAD_BYTES) * 100);
 
-  function handleFilePick(file: File | undefined) {
+  async function handleFilePick(file: File | undefined) {
     setError(null);
     if (!file) return;
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -96,17 +97,26 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
       if (fileRef.current) fileRef.current.value = '';
       return;
     }
-    setSelectedFile(file);
+    try {
+      const snapshotted = await snapshotPickedFile(file);
+      setSelectedFile(snapshotted);
+    } catch (err) {
+      setSelectedFile(null);
+      setError(err instanceof Error ? err.message : 'Could not read the selected file.');
+    }
   }
 
-  function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
-    handleFilePick(e.target.files?.[0]);
+  async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
+    const input = e.target;
+    const picked = input.files?.[0];
+    await handleFilePick(picked);
+    input.value = '';
   }
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
     setDragActive(false);
-    handleFilePick(e.dataTransfer.files?.[0]);
+    void handleFilePick(e.dataTransfer.files?.[0]);
   }
 
   async function handleObfuscate(e: FormEvent) {
