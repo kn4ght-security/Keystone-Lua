@@ -4,6 +4,10 @@ export interface OxyfuscatorOptions {
   preset: OxyPresetName;
   seed: number;
   enableAntiTamper?: boolean;
+  enableAntiHook?: boolean;
+  enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }
 
 export interface RandomSource {

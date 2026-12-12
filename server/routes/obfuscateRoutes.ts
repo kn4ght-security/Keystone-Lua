@@ -73,6 +73,7 @@ async function executeStandaloneObfuscation(
       enableAntiTamper: parseBoolOption(body.enableAntiTamper, true),
       enableAntiHook: parseBoolOption(body.enableAntiHook, true),
       enableAntiDump: parseBoolOption(body.enableAntiDump, true),
+      enableAntiEnvlog: parseBoolOption(body.enableAntiEnvlog, true),
       mercuryPreset,
       mercuryTarget,
       oxyPreset,

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { LuaFactory, type LuaEngine } from 'wasmoon';
+import { buildRuntimeGuardLua } from './runtimeGuards.ts';
 
 export const MAX_CATPH_AST_BYTES = 250_000; // 250 KB threshold for Catph CustomVM; larger scripts route to Streaming Engine
 export const CATPH_FAST_PROFILE_BYTES = 16_000; // Above 16 KB uses Fast Catph VM profile (no JunkLevel/NumbersToExpressions bloat)
@@ -100,58 +101,64 @@ async function getCatphLuaEngine(): Promise<LuaEngine> {
     local Pipeline = require("catph.pipeline")
     local Enums = require("catph.enums")
 
-    function _G.__catph_obfuscate(sourceCode, seedVal)
+    function _G.__catph_obfuscate(sourceCode, seedVal, enableAntiDump)
+      local steps = {
+        { Name = "CatphEncurl", Settings = { Probability = 1.0 } },
+        { Name = "StringXOR", Settings = {} },
+        { Name = "ConstantArray", Settings = {} },
+      }
+      if enableAntiDump ~= false then
+        table.insert(steps, { Name = "AntiDumpConstants", Settings = {} })
+      end
+      table.insert(steps, {
+        Name = "CustomVM",
+        Settings = {
+          Renumber = true,
+          StreamCipher = true,
+          EncryptStrings = true,
+          Flatten = true,
+          MicroOps = true,
+          JunkLevel = 2,
+          Compress = true,
+        },
+      })
+      table.insert(steps, { Name = "NumbersToExpressions", Settings = {} })
       local pl = Pipeline:fromConfig({
         LuaVersion = Enums.LuaVersion.LuaU,
         PrettyPrint = false,
         Seed = seedVal or 0,
         NameGenerator = "MangledShuffled",
-        Steps = {
-          { Name = "CatphEncurl", Settings = { Probability = 1.0 } },
-          { Name = "StringXOR", Settings = {} },
-          { Name = "ConstantArray", Settings = {} },
-          { Name = "AntiDumpConstants", Settings = {} },
-          {
-            Name = "CustomVM",
-            Settings = {
-              Renumber = true,
-              StreamCipher = true,
-              EncryptStrings = true,
-              Flatten = true,
-              MicroOps = true,
-              JunkLevel = 2,
-              Compress = true,
-            },
-          },
-          { Name = "NumbersToExpressions", Settings = {} },
-        },
+        Steps = steps,
       })
       return pl:apply(sourceCode, "keystone_script.lua")
     end
 
-    function _G.__catph_obfuscate_fast(sourceCode, seedVal)
+    function _G.__catph_obfuscate_fast(sourceCode, seedVal, enableAntiDump)
+      local steps = {
+        { Name = "StringXOR", Settings = {} },
+        { Name = "ConstantArray", Settings = {} },
+      }
+      if enableAntiDump ~= false then
+        table.insert(steps, { Name = "AntiDumpConstants", Settings = {} })
+      end
+      table.insert(steps, {
+        Name = "CustomVM",
+        Settings = {
+          Renumber = true,
+          StreamCipher = true,
+          EncryptStrings = true,
+          Flatten = false,
+          MicroOps = false,
+          JunkLevel = 0,
+          Compress = true,
+        },
+      })
       local pl = Pipeline:fromConfig({
         LuaVersion = Enums.LuaVersion.LuaU,
         PrettyPrint = false,
         Seed = seedVal or 0,
         NameGenerator = "MangledShuffled",
-        Steps = {
-          { Name = "StringXOR", Settings = {} },
-          { Name = "ConstantArray", Settings = {} },
-          { Name = "AntiDumpConstants", Settings = {} },
-          {
-            Name = "CustomVM",
-            Settings = {
-              Renumber = true,
-              StreamCipher = true,
-              EncryptStrings = true,
-              Flatten = false,
-              MicroOps = false,
-              JunkLevel = 0,
-              Compress = true,
-            },
-          },
-        },
+        Steps = steps,
       })
       return pl:apply(sourceCode, "keystone_script.lua")
     end
@@ -176,60 +183,17 @@ function buildExecutorSafeGuardPrefix(params: {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }): string {
-  const parts: string[] = [];
-
-  if (params.enableAntiHook) {
-    parts.push(`
-do
-  local isc = iscclosure or (getgenv and pcall(getgenv) and getgenv().iscclosure)
-  if type(isc) == "function" then
-    local bad = 0
-    if type(rawequal) == "function" and not isc(rawequal) then bad = bad + 1 end
-    if type(rawget) == "function" and not isc(rawget) then bad = bad + 1 end
-    if type(string) == "table" and type(string.byte) == "function" and not isc(string.byte) then bad = bad + 1 end
-    if bad >= 2 then
-      return error("[403] Runtime integrity check failed", 0)
-    end
-  end
-  if type(debug) == "table" and type(debug.gethook) == "function" then
-    local okH, h = pcall(debug.gethook)
-    if okH and h ~= nil and h ~= "" then
-      return error("[403] Debug hook detected", 0)
-    end
-  end
-end`);
-  }
-
-  if (params.enableAntiDump) {
-    parts.push(`
-do
-  if type(string) == "table" then
-    pcall(function()
-      string.dump = function()
-        return error("[403] Dump blocked", 0)
-      end
-    end)
-  end
-  if type(debug) == "table" then
-    pcall(function()
-      debug.getinfo = function() return nil end
-      debug.info = function() return "?" end
-    end)
-  end
-end`);
-  }
-
-  if (params.enableAntiTamper) {
-    parts.push(`
-do
-  if type(pcall) ~= "function" or type(setmetatable) ~= "function" then
-    return error("[403] Environment check failed", 0)
-  end
-end`);
-  }
-
-  return parts.join('\n');
+  return buildRuntimeGuardLua({
+    enableAntiTamper: params.enableAntiTamper ?? true,
+    enableAntiHook: params.enableAntiHook ?? true,
+    enableAntiDump: params.enableAntiDump ?? true,
+    enableAntiEnvlog: params.enableAntiEnvlog ?? true,
+    antiEnvlogMode: params.antiEnvlogMode ?? 'full',
+    failCall: 'return error("[403] Runtime integrity check failed",0)',
+  });
 }
 
 export interface CatphObfuscateResult {
@@ -246,6 +210,8 @@ export function runCatphObfuscate(params: {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }): Promise<CatphObfuscateResult> {
   const task = async (): Promise<CatphObfuscateResult> => {
     const startMs = Date.now();
@@ -265,6 +231,8 @@ export function runCatphObfuscate(params: {
       enableAntiTamper: params.enableAntiTamper ?? true,
       enableAntiHook: params.enableAntiHook ?? true,
       enableAntiDump: params.enableAntiDump ?? true,
+      enableAntiEnvlog: params.enableAntiEnvlog ?? true,
+      antiEnvlogMode: params.antiEnvlogMode ?? 'full',
     });
 
     const sourceWithGuards = guardPrefix
@@ -275,9 +243,10 @@ export function runCatphObfuscate(params: {
       const lua = await getCatphLuaEngine();
       lua.global.set('__catph_input_src', sourceWithGuards);
       lua.global.set('__catph_input_seed', seedValue);
+      lua.global.set('__catph_input_antidump', params.enableAntiDump ?? true);
       const luaCall = useFastProfile
-        ? 'return _G.__catph_obfuscate_fast(__catph_input_src, __catph_input_seed)'
-        : 'return _G.__catph_obfuscate(__catph_input_src, __catph_input_seed)';
+        ? 'return _G.__catph_obfuscate_fast(__catph_input_src, __catph_input_seed, __catph_input_antidump)'
+        : 'return _G.__catph_obfuscate(__catph_input_src, __catph_input_seed, __catph_input_antidump)';
       const rawOutput = (await lua.doString(luaCall)) as string;
       lua.global.set('__catph_input_src', '');
 

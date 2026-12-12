@@ -102,9 +102,10 @@ export function LegalAndInfoPage({
             </h3>
             <p className="text-slate-400">
               Keystone Lua is a high-speed Lua &amp; Luau script hosting, obfuscation, and
-              hardware-bound licensing platform built around a clean single-hop delivery model:{' '}
+              hardware-bound licensing platform built around a layered loader pipeline:{' '}
               <span className="text-slate-100 font-medium">
-                Protected Link = 403 Endpoint = Full Obfuscated Script
+                403 Endpoint &rarr; Obfuscated Bootstrap &rarr; Obfuscated Loader Wrapper &rarr;
+                Full Obfuscated Script
               </span>
               .
             </p>
@@ -166,12 +167,12 @@ export function LegalAndInfoPage({
                   02
                 </span>
                 <div>
-                  <p className="font-medium text-slate-100">Client &amp; Browser Classification</p>
+                  <p className="font-medium text-slate-100">Client Check &amp; Obfuscated Bootstrap</p>
                   <p className="text-xs text-slate-400 mt-1">
                     Incoming requests to{' '}
                     <code className="font-mono text-slate-200">/loader/V1/public/:id.lua</code> are
-                    inspected in memory. Browser navigations receive HTTP 403 HTML; authorized Lua
-                    clients proceed directly without intermediate bootstrapper bloat.
+                    inspected in memory. Browser navigations receive HTTP 403 HTML; Lua clients
+                    receive an obfuscated Bootstrap linking to the Stage 2 Loader Wrapper endpoint.
                   </p>
                 </div>
               </div>
@@ -181,13 +182,14 @@ export function LegalAndInfoPage({
                 </span>
                 <div>
                   <p className="font-medium text-slate-100">
-                    Hardware-Bound <code className="font-mono">script_key</code> Verification
+                    Loader Wrapper &amp; Hardware-Bound <code className="font-mono">script_key</code> Verification
                   </p>
                   <p className="text-xs text-slate-400 mt-1">
-                    If authentication is enabled, the compact obfuscated auth bridge reads{' '}
-                    <code className="font-mono text-slate-200">script_key</code> and client HWID,
-                    validates status and expiration in O(1) memory, binds the device on first use,
-                    and streams the full obfuscated payload from{' '}
+                    The Bootstrap fetches{' '}
+                    <code className="font-mono text-slate-200">/loader/V1/wrapper/:id.lua</code>,
+                    receiving an obfuscated Loader Wrapper compiled identically to the Bootstrap.
+                    When key auth is enabled, <code className="font-mono text-slate-200">script_key</code>{' '}
+                    and client HWID are verified before chaining to{' '}
                     <code className="font-mono text-slate-200">/loader/V1/protected/:id.lua</code>.
                   </p>
                 </div>

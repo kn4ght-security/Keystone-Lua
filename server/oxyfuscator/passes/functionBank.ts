@@ -1,3 +1,4 @@
+import { buildPreCompileHookCheck, buildRuntimeGuardLua } from '../../runtimeGuards.ts';
 import { BASE85_CHARS, base85Encode, lzCompress } from '../compression.ts';
 import { TAMPER_ART } from '../tamperArt.ts';
 import type { TransformContext, TransformPass } from '../types.ts';
@@ -102,13 +103,34 @@ export class FunctionBankPass implements TransformPass {
   readonly name = 'function-bank-layered-vm-v5-compressed';
   private readonly enableTimingCheck: boolean;
   private readonly intensity: number;
+  private readonly enableAntiHookOverride?: boolean;
+  private readonly enableAntiDumpOverride?: boolean;
+  private readonly enableAntiEnvlogOverride?: boolean;
+  private readonly antiEnvlogModeOverride?: 'fast' | 'full';
 
-  constructor(enableTimingCheck = true, intensity = 1) {
+  constructor(
+    enableTimingCheck = true,
+    intensity = 1,
+    enableAntiHookOverride?: boolean,
+    enableAntiDumpOverride?: boolean,
+    enableAntiEnvlogOverride?: boolean,
+    antiEnvlogModeOverride?: 'fast' | 'full'
+  ) {
     this.enableTimingCheck = enableTimingCheck;
     this.intensity = intensity;
+    this.enableAntiHookOverride = enableAntiHookOverride;
+    this.enableAntiDumpOverride = enableAntiDumpOverride;
+    this.enableAntiEnvlogOverride = enableAntiEnvlogOverride;
+    this.antiEnvlogModeOverride = antiEnvlogModeOverride;
   }
 
   run(source: string, context: TransformContext): string {
+    const antiTamper = this.enableTimingCheck;
+    const antiHook = this.enableAntiHookOverride ?? context.options.enableAntiHook !== false;
+    const antiDump = this.enableAntiDumpOverride ?? context.options.enableAntiDump !== false;
+    const antiEnvlog = this.enableAntiEnvlogOverride ?? context.options.enableAntiEnvlog !== false;
+    const antiEnvlogMode =
+      this.antiEnvlogModeOverride ?? (context.options.antiEnvlogMode === 'fast' ? 'fast' : 'full');
     const usedNames = new Set<string>();
     const usedOpcodes = new Set<number>();
     const usedSlots = new Set<number>();
@@ -188,6 +210,7 @@ export class FunctionBankPass implements TransformPass {
     const seed = context.random.int(1, 0x7fffffff) >>> 0;
     const encoded = encode(packedBytes, seed);
     const transport = base85Encode(encoded, alphabet);
+    const decodedChecksum = checksum(rawBytes);
     const payloadChecksum = checksum(utf8Bytes(transport));
 
     const tamperRaw = utf8Bytes(TAMPER_ART);
@@ -354,7 +377,7 @@ export class FunctionBankPass implements TransformPass {
     const ins = internal(context, usedNames);
     const token = internal(context, usedNames);
 
-    const fieldIds = Array.from({ length: 38 }, () => uniqueSlot(context, usedSlots));
+    const fieldIds = Array.from({ length: 39 }, () => uniqueSlot(context, usedSlots));
     let fi = 0;
     const F = {
       pc: fieldIds[fi++]!,
@@ -364,6 +387,7 @@ export class FunctionBankPass implements TransformPass {
       chunkSlots: fieldIds[fi++]!,
       chunkChecks: fieldIds[fi++]!,
       payloadHash: fieldIds[fi++]!,
+      decodedHash: fieldIds[fi++]!,
       seed: fieldIds[fi++]!,
       opcodeMask: fieldIds[fi++]!,
       guard: fieldIds[fi++]!,
@@ -420,7 +444,9 @@ export class FunctionBankPass implements TransformPass {
 
     const verifyProgramBody =
       `[${numberExpr(slotVerifyProgram, context)}]=function(${bank},${ctx})` +
-      `if ${bank}[${numberExpr(slotHash, context)}](${cf(F.program)})~=${cf(F.programHash)} then ${cf(F.pc)}=${cf(F.fail)} return end ` +
+      (antiTamper
+        ? `if ${bank}[${numberExpr(slotHash, context)}](${cf(F.program)})~=${cf(F.programHash)} then ${cf(F.pc)}=${cf(F.fail)} return end `
+        : '') +
       `${cf(F.guard)}=(${cf(F.guard)}*${guardMul1}+${guardAdd1})%4294967296 ${cf(F.pc)}=${cf(F.pc)}+1 end`;
 
     const verifyBankBody =
@@ -428,16 +454,29 @@ export class FunctionBankPass implements TransformPass {
       `for ${i}=1,#${cf(F.critical)} do local ${chunkSlot}=__ob32.bxor(${cf(F.critical)}[${i}],${cf(F.slotMask)}) if type(${bank}[${chunkSlot}])~="function" then ${bad}=true break end end ` +
       `if ${bad} then ${cf(F.pc)}=${cf(F.fail)} else ${cf(F.pc)}=${cf(F.pc)}+1 end end`;
 
-    // Cross-runtime non-blocking anti-tamper guard check (fixes 1.1s task.wait freeze & non-Roblox crash)
-    const timingBody = this.enableTimingCheck
-      ? `[${numberExpr(slotTiming, context)}]=function(${bank},${ctx})local ${ok}=pcall(function()` +
-        `local __e=(getfenv and(getfenv(1)or getfenv(0)))or _ENV or _G ` +
-        `local __l=loadstring or load or __e[string.char(108,111,97,100,115,116,114,105,110,103)] or __e[string.char(108,111,97,100)] ` +
-        `local ${s1}=type(__l)=="function" ` +
-        `if not ${s1} or type(string.char)~="function" or type(string.byte)~="function" then error("",0) end end);` +
-        `${cf(F.guard)}=(${cf(F.guard)}*${guardMul3}+(${ok} and ${guardGood3} or ${guardBad3}))%4294967296;${cf(F.pc)}=${cf(F.pc)}+1 end`
-      : `[${numberExpr(slotTiming, context)}]=function(${bank},${ctx})local ${ok}=true ` +
-        `${cf(F.guard)}=(${cf(F.guard)}*${guardMul3}+${guardGood3})%4294967296;${cf(F.pc)}=${cf(F.pc)}+1 end`;
+    // Cross-runtime non-blocking runtime integrity & anti-hook & anti-envlog guard check
+    const runtimeCheckLua =
+      antiTamper || antiHook || antiEnvlog
+        ? buildRuntimeGuardLua({
+            enableAntiTamper: antiTamper,
+            enableAntiHook: antiHook,
+            enableAntiDump: false,
+            enableAntiEnvlog: antiEnvlog,
+            antiEnvlogMode,
+            failCall: 'error("",0)',
+          })
+        : '';
+
+    const timingBody =
+      antiTamper || antiHook || antiEnvlog
+        ? `[${numberExpr(slotTiming, context)}]=function(${bank},${ctx})local ${ok}=pcall(function()` +
+          `${runtimeCheckLua}` +
+          `end);` +
+          `${cf(F.guard)}=(${cf(F.guard)}*${guardMul3}+(${ok} and ${guardGood3} or ${guardBad3}))%4294967296;` +
+          `if not ${ok} then ${cf(F.pc)}=${cf(F.fail)} return end;` +
+          `${cf(F.pc)}=${cf(F.pc)}+1 end`
+        : `[${numberExpr(slotTiming, context)}]=function(${bank},${ctx})local ${ok}=true ` +
+          `${cf(F.guard)}=(${cf(F.guard)}*${guardMul3}+${guardGood3})%4294967296;${cf(F.pc)}=${cf(F.pc)}+1 end`;
 
     const shadowHandlerBodies = [
       `[${numberExpr(shadowSlots.load, context)}]=function(${bank},${ctx},${ins})${cf(F.shadowRegs)}[${ins}[2]]=${cf(F.shadowConsts)}[((${ins}[3]-1)%#${cf(F.shadowConsts)})+1] ${cf(F.shadowPc)}=${cf(F.shadowPc)}+1 end`,
@@ -490,30 +529,53 @@ export class FunctionBankPass implements TransformPass {
     const collectBody =
       `[${numberExpr(slotCollect, context)}]=function(${bank},${ctx})local ${out}={} ` +
       `for ${i}=1,#${cf(F.chunkSlots)} do local ${chunkSlot}=__ob32.bxor(${cf(F.chunkSlots)}[${i}],${cf(F.slotMask)}) local ${chunk}=${bank}[${chunkSlot}]()` +
-      ` local __h=0 for ${j}=1,#${chunk} do local __b=string.byte(${chunk},${j}) __h=(__h*131+__b+${j})%2147483647 end ` +
-      `if __h~=${cf(F.chunkChecks)}[${i}] then ${cf(F.guard)}=(${cf(F.guard)}+${context.random.int(0x1000, 0xfffff)})%4294967296 end ${out}[${i}]=${chunk} end ${cf(F.bytes)}=table.concat(${out});${cf(F.pc)}=${cf(F.pc)}+1 end`;
+      (antiTamper
+        ? ` local __h=0 for ${j}=1,#${chunk} do local __b=string.byte(${chunk},${j}) __h=(__h*131+__b+${j})%2147483647 end ` +
+          `if __h~=${cf(F.chunkChecks)}[${i}] then ${cf(F.guard)}=(${cf(F.guard)}+${context.random.int(0x1000, 0xfffff)})%4294967296 end`
+        : '') +
+      ` ${out}[${i}]=${chunk} end ${cf(F.bytes)}=table.concat(${out});${cf(F.pc)}=${cf(F.pc)}+1 end`;
 
     const verifyPayloadBody =
       `[${numberExpr(slotVerifyPayload, context)}]=function(${bank},${ctx})` +
-      `if ${bank}[${numberExpr(slotHash, context)}](${cf(F.bytes)})~=${cf(F.payloadHash)} or ${cf(F.guard)}~=${guard3} or ${cf(F.noise)}~=${noiseAtVerifyPayload} then ${cf(F.pc)}=${cf(F.fail)} return end ` +
+      (antiTamper
+        ? `if ${bank}[${numberExpr(slotHash, context)}](${cf(F.bytes)})~=${cf(F.payloadHash)} or ${cf(F.guard)}~=${guard3} or ${cf(F.noise)}~=${noiseAtVerifyPayload} then ${cf(F.pc)}=${cf(F.fail)} return end `
+        : '') +
       `${cf(F.guard)}=(${cf(F.guard)}*${guardMul4}+${guardAdd4})%4294967296;${cf(F.pc)}=${cf(F.pc)}+1 end`;
 
     const decodeBody =
       `[${numberExpr(slotDecode, context)}]=function(${bank},${ctx})local __enc=${bank}[${numberExpr(slotBase85, context)}](${bank},${ctx},${cf(F.bytes)},${cf(F.encodedLen)}) if not __enc then ${cf(F.pc)}=${cf(F.fail)} return end local ${state}=${cf(F.seed)} local ${out}={}` +
       ` for ${i}=1,#__enc do ${state}=(${state}*1664525+1013904223)%4294967296 local ${stream}=math.floor(${state}/65536)%256 ` +
       `${out}[${i}]=(__enc[${i}]-${stream})%256 end local __raw=${bank}[${numberExpr(slotDecompress, context)}](${bank},${ctx},${out},${cf(F.codec)}) if not __raw or #__raw~=${cf(F.rawLen)} then ${cf(F.pc)}=${cf(F.fail)} return end ` +
-      `local __chars={} for ${i}=1,#__raw do __chars[${i}]=string.char(__raw[${i}]) end ${cf(F.source)}=table.concat(__chars);${cf(F.pc)}=${cf(F.pc)}+1 end`;
+      `local __chars={} for ${i}=1,#__raw do __chars[${i}]=string.char(__raw[${i}]) end ${cf(F.source)}=table.concat(__chars);` +
+      (antiTamper
+        ? `if ${bank}[${numberExpr(slotHash, context)}](${cf(F.source)})~=${cf(F.decodedHash)} then ${cf(F.pc)}=${cf(F.fail)} return end `
+        : '') +
+      `${cf(F.pc)}=${cf(F.pc)}+1 end`;
+
+    const antiDumpLua = antiDump
+      ? buildRuntimeGuardLua({
+          enableAntiTamper: false,
+          enableAntiHook: false,
+          enableAntiDump: true,
+          enableAntiEnvlog: false,
+        })
+      : '';
 
     const compileBody =
       `[${numberExpr(slotCompile, context)}]=function(${bank},${ctx})` +
       `if ${cf(F.guard)}~=${guard4} or ${cf(F.noise)}~=${noiseAtCompile} then ${cf(F.pc)}=${cf(F.fail)} return end ` +
       `local __e=(getfenv and(getfenv(1)or getfenv(0)))or _ENV or _G local ${loader}=loadstring or load or __e[string.char(108,111,97,100,115,116,114,105,110,103)] or __e[string.char(108,111,97,100)] ` +
+      `${buildPreCompileHookCheck(antiHook, loader, `${cf(F.pc)}=${cf(F.fail)} return`)}` +
       `if type(${loader})~="function" then ${cf(F.pc)}=${cf(F.fail)} return end local ${fn},${err} ` +
       `if loadstring and setfenv then ${fn},${err}=loadstring(${cf(F.source)}) if ${fn} and type(__e)=="table" then pcall(setfenv,${fn},__e) end ` +
       `elseif load then ${fn},${err}=load(${cf(F.source)},nil,"t",__e) else ${fn},${err}=${loader}(${cf(F.source)}) end ` +
+      `${cf(F.source)}=nil ${cf(F.bytes)}=nil ${cf(F.alphabet)}="" ${cf(F.seed)}=0 ${cf(F.chunkChecks)}={} ` +
+      (antiDump
+        ? `for ${i}=1,#${cf(F.chunkSlots)} do ${bank}[__ob32.bxor(${cf(F.chunkSlots)}[${i}],${cf(F.slotMask)})]=nil end ${cf(F.chunkSlots)}={} ${antiDumpLua}`
+        : '') +
       `if not ${fn} then return error(tostring(${err} or "Compile fault"),0) end ${cf(F.compiled)}=${fn};${cf(F.pc)}=${cf(F.pc)}+1 end`;
 
-    const callBody = `[${numberExpr(slotCall, context)}]=function(${bank},${ctx},...)return ${cf(F.compiled)}(...)end`;
+    const callBody = `[${numberExpr(slotCall, context)}]=function(${bank},${ctx},...)local __fn=${cf(F.compiled)} ${cf(F.compiled)}=nil return __fn(...)end`;
 
     // Safe tamper fail handler (raises error with decoded notice instead of executing ASCII art via loadstring)
     const failBody =
@@ -593,7 +655,7 @@ export class FunctionBankPass implements TransformPass {
       `for ${i}=1,#${mapOps} do ${handlers}[__ob32.bxor(${mapOps}[${i}],${handlerOpcodeMask})]=__ob32.bxor(${mapSlots}[${i}],${handlerSlotMask}) end ` +
       `local ${ctx}={` +
       `[${numberExpr(F.pc, context)}]=1,[${numberExpr(F.fail, context)}]=${failIndex},[${numberExpr(F.program, context)}]=${programLiteral},[${numberExpr(F.programHash, context)}]=${numberExpr(programChecksum, context)},` +
-      `[${numberExpr(F.chunkSlots, context)}]=${chunksLiteral},[${numberExpr(F.chunkChecks, context)}]=${chunkChecksLiteral},[${numberExpr(F.payloadHash, context)}]=${numberExpr(payloadChecksum, context)},[${numberExpr(F.seed, context)}]=${numberExpr(seed, context)},` +
+      `[${numberExpr(F.chunkSlots, context)}]=${chunksLiteral},[${numberExpr(F.chunkChecks, context)}]=${chunkChecksLiteral},[${numberExpr(F.payloadHash, context)}]=${numberExpr(payloadChecksum, context)},[${numberExpr(F.decodedHash, context)}]=${numberExpr(decodedChecksum, context)},[${numberExpr(F.seed, context)}]=${numberExpr(seed, context)},` +
       `[${numberExpr(F.opcodeMask, context)}]=${numberExpr(opcodeMask, context)},[${numberExpr(F.guard, context)}]=${numberExpr(guard0, context)},[${numberExpr(F.critical, context)}]=${criticalSlotsLiteral},[${numberExpr(F.artBytes, context)}]=${artLiteral},` +
       `[${numberExpr(F.artSeed, context)}]=${numberExpr(tamperSeed, context)},[${numberExpr(F.handlers, context)}]=${handlers},[${numberExpr(F.noise, context)}]=${numberExpr(noise0, context)},[${numberExpr(F.slotMask, context)}]=${numberExpr(handlerSlotMask, context)},` +
       `[${numberExpr(F.alphabet, context)}]=${alphabetLiteral},[${numberExpr(F.encodedLen, context)}]=${numberExpr(encoded.length, context)},[${numberExpr(F.rawLen, context)}]=${numberExpr(rawBytes.length, context)},[${numberExpr(F.codec, context)}]=${numberExpr(codec, context)},` +

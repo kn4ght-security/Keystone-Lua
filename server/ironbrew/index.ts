@@ -1,4 +1,11 @@
 import crypto from 'crypto';
+import {
+  buildLuaChecksumHelper,
+  buildPreCompileHookCheck,
+  buildRuntimeGuardLua,
+  computeLuaChecksumBytes,
+  computeLuaChecksumString,
+} from '../runtimeGuards.ts';
 import { tokenize } from '../oxyfuscator/tokenizer.ts';
 import {
   MAX_IRONBREW_BYTES,
@@ -14,6 +21,8 @@ export interface IronBrewObfuscateOptions {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
   preserveLineInfo?: boolean;
 }
 
@@ -277,32 +286,18 @@ function buildGuardChecks(params: {
   enableAntiTamper: boolean;
   enableAntiHook: boolean;
   enableAntiDump: boolean;
+  enableAntiEnvlog: boolean;
+  antiEnvlogMode: 'fast' | 'full';
   errFn: string;
 }): string {
-  const parts: string[] = [];
-
-  if (params.enableAntiTamper) {
-    parts.push(
-      `local _nf={error,pcall,rawget,rawset,setmetatable,getmetatable,type,select,tonumber};` +
-        `for _i=1,#_nf do if type(_nf[_i])~="function" then ${params.errFn}() end end;` +
-        `local _ka,_kb={},{};local _kc=setmetatable({[_ka]=_kb},{__index=function()return _ka end});` +
-        `if type(false)~="boolean" or rawget(_kc,_ka)~=_kb or rawget(_kc,1)~=nil or _kc[1]~=_ka or select("#",nil,false,1)~=3 then ${params.errFn}() end;`
-    );
-  }
-
-  if (params.enableAntiHook) {
-    parts.push(
-      `if type(debug)=="table" and type(debug.gethook)=="function" then local _oh,_hk=pcall(debug.gethook);if _oh and _hk~=nil and _hk~="" then ${params.errFn}() end end;`
-    );
-  }
-
-  if (params.enableAntiDump) {
-    parts.push(
-      `if type(string)=="table" then pcall(function()string.dump=function()return error("[403] Dump blocked",0)end end) end;`
-    );
-  }
-
-  return parts.join('');
+  return buildRuntimeGuardLua({
+    enableAntiTamper: params.enableAntiTamper,
+    enableAntiHook: params.enableAntiHook,
+    enableAntiDump: params.enableAntiDump,
+    enableAntiEnvlog: params.enableAntiEnvlog,
+    antiEnvlogMode: params.antiEnvlogMode,
+    failCall: `${params.errFn}()`,
+  });
 }
 
 export function obfuscateIronBrew(
@@ -325,8 +320,10 @@ export function obfuscateIronBrew(
   const enableAntiTamper = opts.enableAntiTamper ?? true;
   const enableAntiHook = opts.enableAntiHook ?? true;
   const enableAntiDump = opts.enableAntiDump ?? true;
+  const enableAntiEnvlog = opts.enableAntiEnvlog ?? true;
+  const antiEnvlogMode = opts.antiEnvlogMode === 'fast' ? 'fast' : 'full';
   const preserveLineInfo = opts.preserveLineInfo ?? false;
-  const enableGuards = enableAntiTamper || enableAntiHook || enableAntiDump;
+  const enableGuards = enableAntiTamper || enableAntiHook || enableAntiDump || enableAntiEnvlog;
 
   const prep = preprocessLuauSource(source);
   const srcBytes = Buffer.from(prep.stripped, 'utf8');
@@ -420,7 +417,15 @@ export function obfuscateIronBrew(
   const vGBits32 = genVar();
   const vDeserialize = genVar();
   const vWrap = genVar();
+  const vHashFn = genVar();
   const vRunner = genVar();
+
+  const alphaChecksum = computeLuaChecksumString(alpha);
+  const chunkChecksum = computeLuaChecksumString(encodedVmChunk);
+  const payloadChecksum = computeLuaChecksumString(encodedPayload);
+  const pKeyChecksum = computeLuaChecksumBytes(primaryKey);
+  const sKeyChecksum = computeLuaChecksumBytes(secondaryKey);
+  const decodedChecksum = computeLuaChecksumBytes(srcBytes);
 
   const vmParts: string[] = [];
 
@@ -440,6 +445,16 @@ export function obfuscateIronBrew(
   vmParts.push(`local ${vSKey}={${secondaryKey.join(',')}};`);
   vmParts.push(`local ${vChunkStr}="${encodedVmChunk}";`);
   vmParts.push(`local ${vPayloadStr}="${encodedPayload}";`);
+
+  if (enableAntiTamper) {
+    vmParts.push(buildLuaChecksumHelper(vHashFn));
+    vmParts.push(
+      `if ${vHashFn}(${vAlpha})~=${alphaChecksum} or ${vHashFn}(${vChunkStr})~=${chunkChecksum} or ${vHashFn}(${vPayloadStr})~=${payloadChecksum} then ${vErr}() end;` +
+        `local _kh1,_kh2=0,0;for _ki=1,#${vPKey} do _kh1=(_kh1*131+${vPKey}[_ki]+_ki)%2147483647 end;` +
+        `for _ki=1,#${vSKey} do _kh2=(_kh2*131+${vSKey}[_ki]+_ki)%2147483647 end;` +
+        `if _kh1~=${pKeyChecksum} or _kh2~=${sKeyChecksum} then ${vErr}() end;`
+    );
+  }
 
   // Alphabet lookup map + bitmask reader gBit
   vmParts.push(
@@ -508,6 +523,8 @@ export function obfuscateIronBrew(
     enableAntiTamper,
     enableAntiHook,
     enableAntiDump,
+    enableAntiEnvlog,
+    antiEnvlogMode,
     errFn: vErr,
   });
 
@@ -532,15 +549,17 @@ export function obfuscateIronBrew(
     {
       id: opDecode,
       body:
-        `_stk[_inst[3]]=${vGString}(${vPayloadStr},_chunk[5]);${vPayloadStr}="";${vAlphaMap}=nil;` +
-        `if _stk[_inst[3]]==nil then ${vErr}() end;`,
+        `_stk[_inst[3]]=${vGString}(${vPayloadStr},_chunk[5]);${vPayloadStr}="";${vAlpha}="";${vPKey}=nil;${vSKey}=nil;${vAlphaMap}=nil;` +
+        `if _stk[_inst[3]]==nil then ${vErr}() end;` +
+        (enableAntiTamper ? `if ${vHashFn}(_stk[_inst[3]])~=${decodedChecksum} then ${vErr}() end;` : ''),
     },
     {
       id: opClosure,
       body:
         `local _ld=_stk[1];local _src=_stk[_inst[4]];_stk[_inst[4]]=nil;` +
+        buildPreCompileHookCheck(enableAntiHook, '_ld', `${vErr}()`) +
         `local _fn,_ce;if loadstring and setfenv then _fn,_ce=loadstring(_src,"@ironbrew2");if _fn and type(_env)=="table" then pcall(setfenv,_fn,_env) end elseif load then _fn,_ce=load(_src,"@ironbrew2","t",_env) else _fn,_ce=_ld(_src,"@ironbrew2") end;` +
-        `_src="";if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;` +
+        `_src="";_env=nil;if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;` +
         `_protos[1]=_fn;_stk[_inst[3]]=_fn;`,
     },
     {

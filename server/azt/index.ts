@@ -62,7 +62,9 @@ export class AZTObfuscator {
     const protectionOptions = {
       enableAntiTamper: config?.enableAntiTamper ?? true,
       enableAntiHook: config?.enableAntiHook ?? true,
-      enableAntiDump: config?.enableAntiDump ?? true
+      enableAntiDump: config?.enableAntiDump ?? true,
+      enableAntiEnvlog: config?.enableAntiEnvlog ?? true,
+      antiEnvlogMode: config?.antiEnvlogMode ?? 'full',
     };
     const code = VMGenerator.generateVM(lphPayload, checksum512, protectionOptions);
     const endTime = process.hrtime.bigint();

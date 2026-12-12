@@ -434,6 +434,8 @@ export interface ObfuscatorConfig {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }
 
 export interface ObfuscationResult {

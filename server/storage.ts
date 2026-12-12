@@ -33,6 +33,7 @@ export interface ScriptRecord {
   description: string;
   requireAuth: boolean;
   obfuscatorEngine: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
@@ -59,7 +60,12 @@ export interface AuthKeyRecord {
 export interface AccessLogEntry {
   id: string;
   scriptId: string;
-  layer: 'layer1_403' | 'protected_payload' | 'auth_denied';
+  layer:
+    | 'layer1_403'
+    | 'layer2_bootstrap'
+    | 'layer3_wrapper'
+    | 'protected_payload'
+    | 'auth_denied';
   clientType: string;
   outcome: string;
   timestamp: string;
@@ -149,6 +155,7 @@ function ensureInitialized(): void {
   scriptsList = readJsonFile<ScriptRecord[]>(SCRIPTS_META_PATH, []).map((item) => ({
     ...item,
     obfuscatorEngine: normalizeHostedEngine(item.obfuscatorEngine),
+    enableAntiEnvlog: item.enableAntiEnvlog !== false,
   }));
   rebuildScriptIndex();
 
@@ -302,6 +309,7 @@ export function createScriptRecord(input: {
   codeBuffer: Buffer;
   requireAuth: boolean;
   obfuscatorEngine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
 }): ScriptRecord {
@@ -329,6 +337,7 @@ export function createScriptRecord(input: {
     description: input.description,
     requireAuth: input.requireAuth,
     obfuscatorEngine: normalizeHostedEngine(input.obfuscatorEngine),
+    enableAntiEnvlog: input.enableAntiEnvlog !== false,
     sizeBytes: input.codeBuffer.byteLength,
     sourceType: input.sourceType,
     originalFilename: input.originalFilename,
@@ -353,7 +362,11 @@ export function updateScriptAuthMode(scriptId: string, requireAuth: boolean): Sc
 
 export function updateScriptSettings(
   scriptId: string,
-  updates: { requireAuth?: boolean; obfuscatorEngine?: HostedObfuscatorEngine }
+  updates: {
+    requireAuth?: boolean;
+    obfuscatorEngine?: HostedObfuscatorEngine;
+    enableAntiEnvlog?: boolean;
+  }
 ): ScriptRecord | null {
   ensureInitialized();
   const idx = scriptsList.findIndex((s) => s.id === scriptId);
@@ -361,6 +374,9 @@ export function updateScriptSettings(
   const next: ScriptRecord = {
     ...scriptsList[idx],
     ...(typeof updates.requireAuth === 'boolean' ? { requireAuth: updates.requireAuth } : {}),
+    ...(typeof updates.enableAntiEnvlog === 'boolean'
+      ? { enableAntiEnvlog: updates.enableAntiEnvlog }
+      : {}),
     ...(updates.obfuscatorEngine === 'azt' ||
     updates.obfuscatorEngine === 'catph' ||
     updates.obfuscatorEngine === 'mercury' ||
@@ -426,6 +442,7 @@ export function restoreScriptRecord(input: {
   description: string;
   requireAuth: boolean;
   obfuscatorEngine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
@@ -460,6 +477,7 @@ export function restoreScriptRecord(input: {
     description: input.description.slice(0, 1000),
     requireAuth: Boolean(input.requireAuth),
     obfuscatorEngine: normalizeHostedEngine(input.obfuscatorEngine),
+    enableAntiEnvlog: input.enableAntiEnvlog !== false,
     sizeBytes: codeBuffer.byteLength,
     sourceType: input.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
     originalFilename: input.originalFilename ? input.originalFilename.slice(0, 120) : null,
@@ -590,7 +608,8 @@ export function restoreAuthKeyRecord(input: {
 export function verifyLuaAuthKey(
   providedKey: string | undefined,
   scriptId: string,
-  hwid: string | undefined
+  hwid: string | undefined,
+  recordUsage = true
 ): { valid: boolean; reason: string; keyRecord?: AuthKeyRecord } {
   if (!providedKey || typeof providedKey !== 'string' || !providedKey.trim()) {
     return { valid: false, reason: 'Missing authentication key (script_key)' };
@@ -620,17 +639,19 @@ export function verifyLuaAuthKey(
     return { valid: false, reason: 'HWID mismatch — key is bound to another device' };
   }
 
-  const isFirstHwidBind = !record.hwid && Boolean(cleanHwid);
-  record.hwid = record.hwid || (cleanHwid ? cleanHwid : null);
-  record.lastUsedAt = new Date().toISOString();
-  record.uses += 1;
+  if (recordUsage) {
+    const isFirstHwidBind = !record.hwid && Boolean(cleanHwid);
+    record.hwid = record.hwid || (cleanHwid ? cleanHwid : null);
+    record.lastUsedAt = new Date().toISOString();
+    record.uses += 1;
 
-  if (isFirstHwidBind) {
-    keysDirty = false;
-    writeJsonAtomicSync(KEYS_PATH, keysList);
-  } else {
-    keysDirty = true;
-    scheduleFlush();
+    if (isFirstHwidBind) {
+      keysDirty = false;
+      writeJsonAtomicSync(KEYS_PATH, keysList);
+    } else {
+      keysDirty = true;
+      scheduleFlush();
+    }
   }
 
   return { valid: true, reason: 'Authenticated', keyRecord: { ...record } };

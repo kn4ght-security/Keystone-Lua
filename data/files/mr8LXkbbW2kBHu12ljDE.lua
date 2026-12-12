@@ -1,0 +1,1 @@
+local a, b, c = ...\nif _G.__CALL_MARKER then _G.__CALL_MARKER = _G.__CALL_MARKER + 1 else _G.__CALL_MARKER = 1 end\nlocal function mul(x, y) return x * y end\nreturn a, b, c, mul(6, 7), _G.__CALL_MARKER

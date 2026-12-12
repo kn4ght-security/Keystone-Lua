@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "id": "mr8LXkbbW2kBHu12ljDE",
+    "name": "BrowserCheck",
+    "description": "test",
+    "requireAuth": true,
+    "obfuscatorEngine": "azt",
+    "sizeBytes": 203,
+    "sourceType": "pasted",
+    "originalFilename": null,
+    "sha256": "2e8d5ddc00718c5473a278f35f083ea5981031762b88faabe10b10652fae53fa",
+    "createdAt": "2026-12-11T08:06:25.893Z",
+    "updatedAt": "2026-12-11T08:06:25.893Z",
+    "execCount": 0,
+    "blockedCount": 0
+  }
+]

@@ -35,13 +35,20 @@ import {
   obfuscateOxy,
   type OxyPresetName,
 } from './oxyfuscator/index.ts';
+import {
+  buildLuaChecksumHelper,
+  buildPreCompileHookCheck,
+  buildRuntimeGuardLua,
+  computeLuaChecksumBytes,
+  computeLuaChecksumString,
+} from './runtimeGuards.ts';
 import { normalizeHostedEngine, type HostedObfuscatorEngine } from './storage.ts';
 
 const MAX_AZT_AST_BYTES = 350 * 1024; // 350 KB threshold for AZT bytecode VM; larger scripts route to Native-Speed Streaming
 const MAX_OXY_AST_BYTES = 350 * 1024; // 350 KB threshold for Oxyfuscator layered VM; larger scripts route to Native-Speed Streaming
 const COMPILED_CACHE_DIR = path.resolve(process.cwd(), 'data', 'compiled');
 const MAX_MEM_CACHE_BYTES = 96 * 1024 * 1024; // 96 MB bounded in-memory compiled script LRU cache
-const MAX_AUTH_BRIDGE_CACHE_ENTRIES = 256;
+const MAX_STAGE_CACHE_ENTRIES = 256;
 
 interface CompiledMemoryEntry {
   code: string;
@@ -51,7 +58,7 @@ interface CompiledMemoryEntry {
   byteLength: number;
 }
 
-interface AuthBridgeEntry {
+interface StagePayloadEntry {
   code: string;
   etag: string;
   brotli: Buffer | null;
@@ -61,8 +68,8 @@ interface AuthBridgeEntry {
 const compiledMemoryCache = new Map<string, CompiledMemoryEntry>();
 let compiledMemoryBytes = 0;
 const inFlightCompiles = new Map<string, Promise<string>>();
-const authBridgeCache = new Map<string, AuthBridgeEntry>();
-const inFlightAuthBridges = new Map<string, Promise<AuthBridgeEntry>>();
+const stagePayloadCache = new Map<string, StagePayloadEntry>();
+const inFlightStagePayloads = new Map<string, Promise<StagePayloadEntry>>();
 
 function computePayloadEtag(tagSeed: string, code: string): string {
   const hash = crypto.createHash('sha1').update(tagSeed).update(':').update(code).digest('hex').slice(0, 16);
@@ -123,9 +130,13 @@ function attachLazyCompressedSize(entry: CompiledMemoryEntry, addedBytes: number
   }
 }
 
-function getCompiledDiskPath(scriptId: string, engine: HostedObfuscatorEngine, sha256: string): string {
+function getCompiledDiskPath(
+  scriptId: string,
+  engine: HostedObfuscatorEngine,
+  sha256: string
+): string {
   const safeSha = sha256.replace(/[^a-f0-9]/gi, '').slice(0, 16) || 'nosha';
-  return path.resolve(COMPILED_CACHE_DIR, `${scriptId}.${engine}.${safeSha}.lua`);
+  return path.resolve(COMPILED_CACHE_DIR, `${scriptId}.${engine}.${safeSha}.clean.lua`);
 }
 
 export function invalidateCompiledScriptCache(scriptId: string): void {
@@ -136,9 +147,9 @@ export function invalidateCompiledScriptCache(scriptId: string): void {
       if (entry) compiledMemoryBytes = Math.max(0, compiledMemoryBytes - entry.byteLength);
     }
   }
-  for (const key of Array.from(authBridgeCache.keys())) {
+  for (const key of Array.from(stagePayloadCache.keys())) {
     if (key.includes(`::${scriptId}::`)) {
-      authBridgeCache.delete(key);
+      stagePayloadCache.delete(key);
     }
   }
   try {
@@ -241,7 +252,17 @@ function buildStreamingFallbackWrapper(params: {
   keyLabel?: string;
   reasonNote: string;
   watermarkComment?: string;
+  enableAntiTamper?: boolean;
+  enableAntiHook?: boolean;
+  enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }): string {
+  const enableAntiTamper = params.enableAntiTamper !== false;
+  const enableAntiHook = params.enableAntiHook !== false;
+  const enableAntiDump = params.enableAntiDump !== false;
+  const enableAntiEnvlog = params.enableAntiEnvlog !== false;
+  const antiEnvlogMode = params.antiEnvlogMode === 'fast' ? 'fast' : 'full';
   const saltHex = crypto.randomBytes(16).toString('hex');
   const rawBuf = Buffer.from(params.source, 'utf8');
   const rawLen = rawBuf.length;
@@ -254,16 +275,33 @@ function buildStreamingFallbackWrapper(params: {
 
   const alphabet = buildShuffledBase64Alphabet(saltHex);
   const encodedPayload = encodeCustomBase64(encrypted, alphabet);
+  const blobChecksum = computeLuaChecksumString(encodedPayload);
+  const decodedChecksum = computeLuaChecksumBytes(rawBuf);
 
   // Build 0-indexed Lua table literal {[0]=k0, k1, ..., k255}
   const luaKeyLiteral = `{[0]=${xorKey[0]},${xorKey.slice(1).join(',')}}`;
   const headerLine = params.watermarkComment ?? '-- protected by keystone Lua';
+  const runtimeGuards = buildRuntimeGuardLua({
+    enableAntiTamper,
+    enableAntiHook,
+    enableAntiDump,
+    enableAntiEnvlog,
+    antiEnvlogMode,
+  });
+  const checksumHelper = enableAntiTamper ? buildLuaChecksumHelper('_ksh') : '';
+  const preCompileHook = buildPreCompileHookCheck(
+    enableAntiHook,
+    '_ld',
+    'return error("[403] Hook detected", 0)'
+  );
 
   return `${headerLine}
 return (function(...)
   local _args = { n = select("#", ...), ... }
-  local _load = loadstring or load
-  if type(_load) ~= "function" then
+  ${runtimeGuards}
+  ${checksumHelper}
+  local _ld = loadstring or load
+  if type(_ld) ~= "function" then
     return error("[403] Environment check failed", 0)
   end
 
@@ -271,6 +309,11 @@ return (function(...)
   local _key = ${luaKeyLiteral}
   local _rawLen = ${rawLen}
   local _blob = [=[${encodedPayload}]=]
+  ${
+    enableAntiTamper
+      ? `if _ksh(_blob) ~= ${blobChecksum} then return error("[403] Payload integrity mismatch", 0) end`
+      : ''
+  }
 
   local _sbyte = string.byte
   local _map = {}
@@ -390,13 +433,20 @@ return (function(...)
 
   local _rawSrc = _decodePayload(_blob)
   _blob = ""
+  _alpha = ""
   _map = nil
   _key = nil
   if _rawLen > 0 and #_rawSrc == 0 then
     return error("[403] Empty payload", 0)
   end
+  ${
+    enableAntiTamper
+      ? `if _ksh(_rawSrc) ~= ${decodedChecksum} then _rawSrc = "" return error("[403] Decoded integrity mismatch", 0) end`
+      : ''
+  }
 
   local _env = (getfenv and (getfenv(1) or getfenv(0))) or _ENV or _G
+  ${preCompileHook}
   local fn, err
   if loadstring and setfenv then
     fn, err = loadstring(_rawSrc, "@chunk")
@@ -406,9 +456,10 @@ return (function(...)
   elseif load then
     fn, err = load(_rawSrc, "@chunk", "t", _env)
   else
-    fn, err = _load(_rawSrc, "@chunk")
+    fn, err = _ld(_rawSrc, "@chunk")
   end
   _rawSrc = ""
+  _env = nil
   if not fn then
     return error("[0x1] Compilation error: " .. tostring(err), 0)
   end
@@ -420,18 +471,41 @@ return (function(...)
 end)(...)`;
 }
 
-function buildProtectedAuthBridgeLuaSource(params: {
+export type LoaderStageType = 'bootstrap' | 'wrapper';
+
+function buildLoaderStageLuaSource(params: {
+  stage: LoaderStageType;
   origin: string;
   scriptId: string;
+  requireAuth: boolean;
 }): string {
   const cleanOrigin = params.origin.replace(/\/+$/, '');
-  const protectedUrl = `${cleanOrigin}/loader/V1/protected/${params.scriptId}.lua`;
-  const trapLoopUrl = `${cleanOrigin}/loader/V1/protected/${params.scriptId}.lua?trap=1`;
+  const nextEndpoint =
+    params.stage === 'bootstrap'
+      ? `${cleanOrigin}/loader/V1/wrapper/${params.scriptId}.lua`
+      : `${cleanOrigin}/loader/V1/protected/${params.scriptId}.lua`;
+  const trapLoopUrl = `${nextEndpoint}?trap=1`;
+  const stageHeader = params.stage === 'bootstrap' ? 'X-Lua-Bootstrap' : 'X-Lua-Wrapper';
+  const chunkLabel =
+    params.stage === 'bootstrap' ? '@keystone_wrapper' : '@keystone_protected';
 
   return `
-local protectedEndpoint = ${JSON.stringify(protectedUrl)}
+local nextEndpoint = ${JSON.stringify(nextEndpoint)}
 local trapEndpoint = ${JSON.stringify(trapLoopUrl)}
-local execFn = (getgenv and pcall(getgenv) and getgenv().loadstring) or loadstring or load
+local requireAuth = ${params.requireAuth ? 'true' : 'false'}
+local _callerEnv = (getfenv and (getfenv(1) or getfenv(0))) or _ENV or _G
+
+local function resolveExecFn()
+  if getgenv then
+    local okG, g = pcall(getgenv)
+    if okG and type(g) == "table" and type(g["loadstring"]) == "function" then
+      return g["loadstring"]
+    end
+  end
+  return loadstring or load
+end
+
+local execFn = resolveExecFn()
 
 local function triggerProtectedTrap(customReason)
   local msg = customReason or "[403] Access denied."
@@ -459,76 +533,111 @@ local function urlEncode(str)
   end)
 end
 
+local function extractAuthError(body)
+  if type(body) ~= "string" then return nil end
+  local authMsg = string.match(body, '(%[Keystone Auth%][^"\\r\\n]+)')
+  if authMsg then return authMsg end
+  return nil
+end
+
 local keyVal = ""
-if type(script_key) == "string" and script_key ~= "" then
-  keyVal = script_key
-elseif getgenv then
-  local okG, g = pcall(getgenv)
-  if okG and type(g) == "table" then
-    if type(g["script_key"]) == "string" and g["script_key"] ~= "" then
-      keyVal = g["script_key"]
-    elseif type(g["Key"]) == "string" and g["Key"] ~= "" then
-      keyVal = g["Key"]
-    end
-  end
-end
-if keyVal == "" and type(_G) == "table" then
-  if type(_G["script_key"]) == "string" and _G["script_key"] ~= "" then
-    keyVal = _G["script_key"]
-  elseif type(_G["Key"]) == "string" and _G["Key"] ~= "" then
-    keyVal = _G["Key"]
-  end
-end
-if keyVal == "" and getfenv then
-  local okE, env0 = pcall(getfenv, 0)
-  if okE and type(env0) == "table" then
-    if type(env0["script_key"]) == "string" and env0["script_key"] ~= "" then
-      keyVal = env0["script_key"]
-    elseif type(env0["Key"]) == "string" and env0["Key"] ~= "" then
-      keyVal = env0["Key"]
-    end
-  end
-end
-
-if keyVal == "" then
-  return triggerProtectedTrap("[Auth] Missing script_key. Set script_key before loadstring.")
-end
-
 local clientHwid = "UNKNOWN-CLIENT"
-pcall(function()
-  if gethwid then
-    clientHwid = tostring(gethwid())
-  elseif game then
-    local analytics = game:GetService("RbxAnalyticsService")
-    if analytics and analytics.GetClientId then
-      clientHwid = tostring(analytics:GetClientId())
+
+if requireAuth then
+  if type(script_key) == "string" and script_key ~= "" then
+    keyVal = script_key
+  elseif getgenv then
+    local okG, g = pcall(getgenv)
+    if okG and type(g) == "table" then
+      if type(g["script_key"]) == "string" and g["script_key"] ~= "" then
+        keyVal = g["script_key"]
+      elseif type(g["Key"]) == "string" and g["Key"] ~= "" then
+        keyVal = g["Key"]
+      end
     end
   end
-end)
+  if keyVal == "" and type(_callerEnv) == "table" then
+    if type(_callerEnv["script_key"]) == "string" and _callerEnv["script_key"] ~= "" then
+      keyVal = _callerEnv["script_key"]
+    elseif type(_callerEnv["Key"]) == "string" and _callerEnv["Key"] ~= "" then
+      keyVal = _callerEnv["Key"]
+    end
+  end
+  if keyVal == "" and type(_G) == "table" then
+    if type(_G["script_key"]) == "string" and _G["script_key"] ~= "" then
+      keyVal = _G["script_key"]
+    elseif type(_G["Key"]) == "string" and _G["Key"] ~= "" then
+      keyVal = _G["Key"]
+    end
+  end
+  if keyVal == "" and getfenv then
+    local okE, env0 = pcall(getfenv, 0)
+    if okE and type(env0) == "table" then
+      if type(env0["script_key"]) == "string" and env0["script_key"] ~= "" then
+        keyVal = env0["script_key"]
+      elseif type(env0["Key"]) == "string" and env0["Key"] ~= "" then
+        keyVal = env0["Key"]
+      end
+    end
+  end
 
-local fullUrl = protectedEndpoint .. "?key=" .. urlEncode(keyVal) .. "&hwid=" .. urlEncode(clientHwid)
+  if keyVal == "" then
+    return triggerProtectedTrap("[Auth] Missing script_key. Set script_key before loadstring.")
+  end
+
+  pcall(function()
+    if gethwid then
+      clientHwid = tostring(gethwid())
+    elseif game then
+      local analytics = game:GetService("RbxAnalyticsService")
+      if analytics and analytics.GetClientId then
+        clientHwid = tostring(analytics:GetClientId())
+      end
+    end
+  end)
+end
+
+local fullUrl = requireAuth
+  and (nextEndpoint .. "?key=" .. urlEncode(keyVal) .. "&hwid=" .. urlEncode(clientHwid))
+  or nextEndpoint
 local reqFn = request or http_request or (http and http.request) or (syn and syn.request)
 local payloadBody = nil
 local rejectedByServer = false
+local serverRejectionReason = nil
 
 if type(reqFn) == "function" then
+  local reqHeaders = {
+    ["Accept"] = "*/*",
+    ["User-Agent"] = "Roblox/WinInet",
+    [${JSON.stringify(stageHeader)}] = "1"
+  }
+  if requireAuth then
+    reqHeaders["X-Script-Key"] = keyVal
+    reqHeaders["X-Lua-HWID"] = clientHwid
+  end
   local ok, resp = pcall(reqFn, {
     Url = fullUrl,
     Method = "GET",
-    Headers = {
-      ["Accept"] = "*/*",
-      ["User-Agent"] = "Roblox/WinInet",
-      ["X-Script-Key"] = keyVal,
-      ["X-Lua-HWID"] = clientHwid
-    }
+    Headers = reqHeaders
   })
-  if ok and type(resp) == "table" then
-    local code = resp.StatusCode or resp.statusCode or resp.status_code or resp.status
-    local body = resp.Body or resp.body
-    if (code == 200 or resp.Success == true) and type(body) == "string" and #body > 0 then
-      payloadBody = body
-    elseif type(body) == "string" and string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
-      rejectedByServer = true
+  if ok and (type(resp) == "table" or type(resp) == "userdata") then
+    local okFields, code, body, success = pcall(function()
+      return (resp.StatusCode or resp.statusCode or resp.status_code or resp.status),
+        (resp.Body or resp.body),
+        resp.Success
+    end)
+    if okFields then
+      if (code == 200 or success == true) and type(body) == "string" and #body > 0 then
+        if string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
+          rejectedByServer = true
+          serverRejectionReason = extractAuthError(body)
+        else
+          payloadBody = body
+        end
+      elseif type(body) == "string" and string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
+        rejectedByServer = true
+        serverRejectionReason = extractAuthError(body)
+      end
     end
   end
 end
@@ -540,6 +649,7 @@ if not payloadBody and not rejectedByServer and game then
   if ok and type(body) == "string" and #body > 0 then
     if string.find(body, "-- [403_PROTECTED_LOADER]", 1, true) then
       rejectedByServer = true
+      serverRejectionReason = extractAuthError(body)
     else
       payloadBody = body
     end
@@ -547,24 +657,149 @@ if not payloadBody and not rejectedByServer and game then
 end
 
 if not payloadBody then
-  return triggerProtectedTrap(rejectedByServer and "[403] Authorization failed." or nil)
+  return triggerProtectedTrap(
+    rejectedByServer and (serverRejectionReason or "[403] Authorization failed.") or "[403] Failed to reach protected loader endpoint."
+  )
 end
 
-local okCompile, compiledFn, compileErr = pcall(execFn, payloadBody)
+local compiledFn, compileErr
+if type(setfenv) == "function" then
+  local okC, fnOrErr, err2 = pcall(execFn, payloadBody, ${JSON.stringify(chunkLabel)})
+  if not okC then
+    okC, fnOrErr, err2 = pcall(execFn, payloadBody)
+  end
+  if okC and type(fnOrErr) == "function" then
+    compiledFn = fnOrErr
+    if type(_callerEnv) == "table" then
+      pcall(setfenv, compiledFn, _callerEnv)
+    end
+  else
+    compileErr = err2 or fnOrErr
+  end
+elseif type(load) == "function" then
+  if type(_callerEnv) == "table" then
+    compiledFn, compileErr = load(payloadBody, ${JSON.stringify(chunkLabel)}, "t", _callerEnv)
+  else
+    compiledFn, compileErr = load(payloadBody, ${JSON.stringify(chunkLabel)})
+  end
+else
+  local okC, fnOrErr, err2 = pcall(execFn, payloadBody, ${JSON.stringify(chunkLabel)})
+  if okC and type(fnOrErr) == "function" then
+    compiledFn = fnOrErr
+  else
+    compileErr = err2 or fnOrErr
+  end
+end
 payloadBody = nil
-if not okCompile or type(compiledFn) ~= "function" then
-  return triggerProtectedTrap("[0x1] Compilation error: " .. tostring(compileErr or compiledFn))
+if type(compiledFn) ~= "function" then
+  return triggerProtectedTrap("[0x1] Compilation error: " .. tostring(compileErr))
 end
 return compiledFn(...)
 `;
 }
 
-export async function getProtectedAuthBridgePayload(params: {
+async function obfuscateLoaderStageCode(
+  stageSource: string,
+  stageEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' | 'boronide' | 'ironbrew',
+  enableAntiEnvlog = true
+): Promise<string> {
+  if (stageEngine === 'catph') {
+    try {
+      const catphRes = await runCatphObfuscate({
+        source: stageSource,
+        seed: randomSeed32(),
+        enableAntiTamper: true,
+        enableAntiHook: true,
+        enableAntiDump: true,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'fast',
+      });
+      return catphRes.code;
+    } catch {
+      // Fall back to AZT VM if WASM Lua compiler encounters an unexpected error
+    }
+  } else if (stageEngine === 'oxyfuscator') {
+    try {
+      const oxyRes = obfuscateOxy(stageSource, {
+        preset: 'maximum',
+        seed: randomSeed32(),
+        enableAntiTamper: true,
+        enableAntiHook: true,
+        enableAntiDump: true,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'fast',
+      });
+      return oxyRes.code;
+    } catch {
+      // Fall back to AZT VM if unexpected error occurs
+    }
+  } else if (stageEngine === 'cirus') {
+    try {
+      const cirusRes = obfuscateCirus(stageSource, {
+        tier: 'cat',
+        seed: randomSeed32(),
+        enableAntiTamper: true,
+        enableAntiHook: true,
+        enableAntiDump: true,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'fast',
+      });
+      return cirusRes.code;
+    } catch {
+      // Fall back to AZT VM if unexpected error occurs
+    }
+  } else if (stageEngine === 'boronide') {
+    try {
+      const boronideRes = obfuscateBoronide(stageSource, {
+        preset: 'standard',
+        seed: randomSeed32(),
+        enableAntiTamper: true,
+        enableAntiHook: true,
+        enableAntiDump: true,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'fast',
+      });
+      return boronideRes.code;
+    } catch {
+      // Fall back to AZT VM if unexpected error occurs
+    }
+  } else if (stageEngine === 'ironbrew') {
+    try {
+      const ibRes = obfuscateIronBrew(stageSource, {
+        preset: 'standard',
+        seed: randomSeed32(),
+        enableAntiTamper: true,
+        enableAntiHook: true,
+        enableAntiDump: true,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'fast',
+      });
+      return ibRes.code;
+    } catch {
+      // Fall back to AZT VM if unexpected error occurs
+    }
+  }
+
+  const aztResult = AZTObfuscator.obfuscate(stageSource, {
+    seed: randomSeed32(),
+    enableAntiTamper: true,
+    enableAntiHook: true,
+    enableAntiDump: true,
+    enableAntiEnvlog,
+    antiEnvlogMode: 'fast',
+  });
+  return aztResult.code;
+}
+
+export async function getLoaderStagePayload(params: {
+  stage: LoaderStageType;
   origin: string;
   scriptId: string;
+  requireAuth: boolean;
   engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
 }): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
-  const bridgeEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' | 'boronide' | 'ironbrew' =
+  const stageEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' | 'boronide' | 'ironbrew' =
     params.engine === 'catph'
       ? 'catph'
       : params.engine === 'oxyfuscator'
@@ -576,109 +811,45 @@ export async function getProtectedAuthBridgePayload(params: {
             : params.engine === 'ironbrew'
               ? 'ironbrew'
               : 'azt';
-  const cacheKey = `${params.origin.replace(/\/+$/, '')}::${params.scriptId}::${bridgeEngine}`;
-  let entry = authBridgeCache.get(cacheKey);
+  const enableAntiEnvlog = params.enableAntiEnvlog !== false;
+  const cleanOrigin = params.origin.replace(/\/+$/, '');
+  const cacheKey = `${params.stage}::${cleanOrigin}::${params.scriptId}::${
+    params.requireAuth ? 'auth' : 'pub'
+  }::${stageEngine}::${enableAntiEnvlog ? 'envlog1' : 'envlog0'}`;
+  let entry = stagePayloadCache.get(cacheKey);
 
   if (!entry) {
-    let pending = inFlightAuthBridges.get(cacheKey);
+    let pending = inFlightStagePayloads.get(cacheKey);
     if (!pending) {
       pending = (async () => {
-        const bridgeSource = buildProtectedAuthBridgeLuaSource(params);
-        let output: string | null = null;
-        if (bridgeEngine === 'catph') {
-          try {
-            const catphRes = await runCatphObfuscate({
-              source: bridgeSource,
-              seed: randomSeed32(),
-              enableAntiTamper: true,
-              enableAntiHook: true,
-              enableAntiDump: true,
-            });
-            output = catphRes.code;
-          } catch {
-            // Fall back to AZT VM if WASM Lua compiler encounters an unexpected error
-          }
-        } else if (bridgeEngine === 'oxyfuscator') {
-          try {
-            const oxyRes = obfuscateOxy(bridgeSource, {
-              preset: 'maximum',
-              seed: randomSeed32(),
-              enableAntiTamper: true,
-            });
-            output = oxyRes.code;
-          } catch {
-            // Fall back to AZT VM if unexpected error occurs
-          }
-        } else if (bridgeEngine === 'cirus') {
-          try {
-            const cirusRes = obfuscateCirus(bridgeSource, {
-              tier: 'cat',
-              seed: randomSeed32(),
-              enableAntiTamper: true,
-              enableAntiHook: true,
-              enableAntiDump: true,
-            });
-            output = cirusRes.code;
-          } catch {
-            // Fall back to AZT VM if unexpected error occurs
-          }
-        } else if (bridgeEngine === 'boronide') {
-          try {
-            const boronideRes = obfuscateBoronide(bridgeSource, {
-              preset: 'standard',
-              seed: randomSeed32(),
-              enableAntiTamper: true,
-              enableAntiHook: true,
-              enableAntiDump: true,
-            });
-            output = boronideRes.code;
-          } catch {
-            // Fall back to AZT VM if unexpected error occurs
-          }
-        } else if (bridgeEngine === 'ironbrew') {
-          try {
-            const ibRes = obfuscateIronBrew(bridgeSource, {
-              preset: 'standard',
-              seed: randomSeed32(),
-              enableAntiTamper: true,
-              enableAntiHook: true,
-              enableAntiDump: true,
-            });
-            output = ibRes.code;
-          } catch {
-            // Fall back to AZT VM if unexpected error occurs
-          }
-        }
-        if (!output) {
-          const aztResult = AZTObfuscator.obfuscate(bridgeSource, {
-            seed: randomSeed32(),
-            enableAntiTamper: true,
-            enableAntiHook: true,
-            enableAntiDump: true,
-          });
-          output = aztResult.code;
-        }
+        const stageSource = buildLoaderStageLuaSource({
+          stage: params.stage,
+          origin: cleanOrigin,
+          scriptId: params.scriptId,
+          requireAuth: params.requireAuth,
+        });
+        const output = await obfuscateLoaderStageCode(stageSource, stageEngine, enableAntiEnvlog);
 
-        const built: AuthBridgeEntry = {
+        const built: StagePayloadEntry = {
           code: output,
-          etag: computePayloadEtag(`bridge:${cacheKey}`, output),
+          etag: computePayloadEtag(`stage:${cacheKey}`, output),
           brotli: null,
           gzip: null,
         };
-        if (authBridgeCache.size >= MAX_AUTH_BRIDGE_CACHE_ENTRIES) {
-          const firstKey = authBridgeCache.keys().next().value;
-          if (firstKey) authBridgeCache.delete(firstKey);
+        if (stagePayloadCache.size >= MAX_STAGE_CACHE_ENTRIES) {
+          const firstKey = stagePayloadCache.keys().next().value;
+          if (firstKey) stagePayloadCache.delete(firstKey);
         }
-        authBridgeCache.set(cacheKey, built);
+        stagePayloadCache.set(cacheKey, built);
         return built;
       })();
-      inFlightAuthBridges.set(cacheKey, pending);
+      inFlightStagePayloads.set(cacheKey, pending);
     }
 
     try {
       entry = await pending;
     } finally {
-      inFlightAuthBridges.delete(cacheKey);
+      inFlightStagePayloads.delete(cacheKey);
     }
   }
 
@@ -701,12 +872,42 @@ export async function getProtectedAuthBridgePayload(params: {
   };
 }
 
+export async function getBootstrapPayload(params: {
+  origin: string;
+  scriptId: string;
+  requireAuth: boolean;
+  engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
+}): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
+  return getLoaderStagePayload({ ...params, stage: 'bootstrap' });
+}
+
+export async function getLoaderWrapperPayload(params: {
+  origin: string;
+  scriptId: string;
+  requireAuth: boolean;
+  engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
+}): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
+  return getLoaderStagePayload({ ...params, stage: 'wrapper' });
+}
+
+export async function getProtectedAuthBridgePayload(params: {
+  origin: string;
+  scriptId: string;
+  engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
+}): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
+  return getBootstrapPayload({ ...params, requireAuth: true });
+}
+
 export async function buildProtectedAuthBridgeForEngine(params: {
   origin: string;
   scriptId: string;
   engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
 }): Promise<string> {
-  const payload = await getProtectedAuthBridgePayload(params);
+  const payload = await getBootstrapPayload({ ...params, requireAuth: true });
   return payload.code;
 }
 
@@ -718,15 +919,20 @@ async function compileHostedScriptUncached(params: {
   engine: HostedObfuscatorEngine;
 }): Promise<string> {
   const inputBytes = Buffer.byteLength(params.source, 'utf8');
+  const noLayerFlags = {
+    enableAntiTamper: false,
+    enableAntiHook: false,
+    enableAntiDump: false,
+    enableAntiEnvlog: false,
+  } as const;
+
   if (params.engine === 'ironbrew') {
     if (inputBytes <= MAX_IRONBREW_BYTES) {
       try {
         const ibResult = obfuscateIronBrew(params.source, {
           preset: 'maximum',
           seed: randomSeed32(),
-          enableAntiTamper: true,
-          enableAntiHook: true,
-          enableAntiDump: true,
+          ...noLayerFlags,
         });
         return ibResult.code;
       } catch {
@@ -737,6 +943,7 @@ async function compileHostedScriptUncached(params: {
           keyLabel: params.keyLabel,
           reasonNote: 'Streaming Fallback Payload',
           watermarkComment: '-- protected by IronBrew 2',
+          ...noLayerFlags,
         });
       }
     }
@@ -748,6 +955,7 @@ async function compileHostedScriptUncached(params: {
       keyLabel: params.keyLabel,
       reasonNote: 'High-Speed Streaming Output (>1 MB)',
       watermarkComment: '-- protected by IronBrew 2',
+      ...noLayerFlags,
     });
   }
 
@@ -757,9 +965,7 @@ async function compileHostedScriptUncached(params: {
         const boronideResult = obfuscateBoronide(params.source, {
           preset: 'maximum',
           seed: randomSeed32(),
-          enableAntiTamper: true,
-          enableAntiHook: true,
-          enableAntiDump: true,
+          ...noLayerFlags,
         });
         return boronideResult.code;
       } catch {
@@ -770,6 +976,7 @@ async function compileHostedScriptUncached(params: {
           keyLabel: params.keyLabel,
           reasonNote: 'Streaming Fallback Payload',
           watermarkComment: '-- protected by Boronide Obfuscator',
+          ...noLayerFlags,
         });
       }
     }
@@ -781,6 +988,7 @@ async function compileHostedScriptUncached(params: {
       keyLabel: params.keyLabel,
       reasonNote: 'High-Speed Streaming Output (>1 MB)',
       watermarkComment: '-- protected by Boronide Obfuscator',
+      ...noLayerFlags,
     });
   }
 
@@ -790,9 +998,7 @@ async function compileHostedScriptUncached(params: {
         const cirusResult = obfuscateCirus(params.source, {
           tier: 'tiger',
           seed: randomSeed32(),
-          enableAntiTamper: true,
-          enableAntiHook: true,
-          enableAntiDump: true,
+          ...noLayerFlags,
         });
         return cirusResult.code;
       } catch {
@@ -803,6 +1009,7 @@ async function compileHostedScriptUncached(params: {
           keyLabel: params.keyLabel,
           reasonNote: 'Streaming Fallback Payload',
           watermarkComment: '-- protected by Cirus Obfuscator',
+          ...noLayerFlags,
         });
       }
     }
@@ -814,6 +1021,7 @@ async function compileHostedScriptUncached(params: {
       keyLabel: params.keyLabel,
       reasonNote: 'High-Speed Streaming Output (>1 MB)',
       watermarkComment: '-- protected by Cirus Obfuscator',
+      ...noLayerFlags,
     });
   }
 
@@ -823,7 +1031,7 @@ async function compileHostedScriptUncached(params: {
         const oxyResult = obfuscateOxy(params.source, {
           preset: 'maximum',
           seed: randomSeed32(),
-          enableAntiTamper: true,
+          ...noLayerFlags,
         });
         return oxyResult.code;
       } catch {
@@ -833,6 +1041,7 @@ async function compileHostedScriptUncached(params: {
           source: params.source,
           keyLabel: params.keyLabel,
           reasonNote: 'Streaming Fallback Payload for Extended Syntax',
+          ...noLayerFlags,
         });
       }
     }
@@ -843,6 +1052,7 @@ async function compileHostedScriptUncached(params: {
       source: params.source,
       keyLabel: params.keyLabel,
       reasonNote: 'High-Speed Streaming Output (>350 KB)',
+      ...noLayerFlags,
     });
   }
 
@@ -862,6 +1072,7 @@ async function compileHostedScriptUncached(params: {
       source: params.source,
       keyLabel: params.keyLabel,
       reasonNote: 'High-Speed Streaming Output (>450 KB)',
+      ...noLayerFlags,
     });
   }
 
@@ -871,9 +1082,7 @@ async function compileHostedScriptUncached(params: {
         const catphResult = await runCatphObfuscate({
           source: params.source,
           seed: randomSeed32(),
-          enableAntiTamper: true,
-          enableAntiHook: true,
-          enableAntiDump: true,
+          ...noLayerFlags,
         });
         return catphResult.code;
       } catch {
@@ -883,6 +1092,7 @@ async function compileHostedScriptUncached(params: {
           source: params.source,
           keyLabel: params.keyLabel,
           reasonNote: 'Streaming Fallback Payload for Extended Syntax',
+          ...noLayerFlags,
         });
       }
     }
@@ -893,6 +1103,7 @@ async function compileHostedScriptUncached(params: {
       source: params.source,
       keyLabel: params.keyLabel,
       reasonNote: 'High-Speed Streaming Output (>250 KB)',
+      ...noLayerFlags,
     });
   }
 
@@ -900,9 +1111,7 @@ async function compileHostedScriptUncached(params: {
     try {
       const aztResult = AZTObfuscator.obfuscate(params.source, {
         seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
+        ...noLayerFlags,
       });
       return aztResult.code;
     } catch {
@@ -912,6 +1121,7 @@ async function compileHostedScriptUncached(params: {
         source: params.source,
         keyLabel: params.keyLabel,
         reasonNote: 'Streaming Fallback Payload for Extended Syntax',
+        ...noLayerFlags,
       });
     }
   }
@@ -922,6 +1132,7 @@ async function compileHostedScriptUncached(params: {
     source: params.source,
     keyLabel: params.keyLabel,
     reasonNote: 'High-Speed Streaming Output (>350 KB)',
+    ...noLayerFlags,
   });
 }
 
@@ -962,11 +1173,12 @@ export async function getOrCompileHostedScript(params: {
   sha256?: string;
   keyLabel?: string;
   engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
 }): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
   const engine: HostedObfuscatorEngine = normalizeHostedEngine(params.engine);
   const sha =
     params.sha256 || crypto.createHash('sha256').update(params.source, 'utf8').digest('hex');
-  const cacheKey = `${params.scriptId}:${engine}:${sha.slice(0, 16)}`;
+  const cacheKey = `${params.scriptId}:${engine}:${sha.slice(0, 16)}:clean`;
 
   const memHit = compiledMemoryCache.get(cacheKey);
   if (memHit) {
@@ -1041,6 +1253,7 @@ export function prewarmHostedScript(params: {
   source: string;
   sha256?: string;
   engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
 }): void {
   setImmediate(() => {
     void getOrCompileHostedScript(params).catch(() => {});
@@ -1054,6 +1267,7 @@ export async function buildFullObfuscatedScriptForEngine(params: {
   sha256?: string;
   keyLabel?: string;
   engine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
 }): Promise<string> {
   const { code } = await getOrCompileHostedScript(params);
   return code;
@@ -1092,6 +1306,7 @@ export async function obfuscateLuaStandaloneAsync(params: {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
   mercuryPreset?: MercuryPreset;
   mercuryTarget?: MercuryTarget;
   oxyPreset?: OxyPresetName;
@@ -1109,15 +1324,29 @@ export async function obfuscateLuaStandaloneAsync(params: {
   const enableAntiTamper = params.enableAntiTamper ?? true;
   const enableAntiHook = params.enableAntiHook ?? true;
   const enableAntiDump = params.enableAntiDump ?? true;
+  const enableAntiEnvlog = params.enableAntiEnvlog ?? true;
 
   if (requestedEngine === 'mercury') {
-    if (inputBytes > MAX_MERCURY_BYTES) {
+    const guardPrefix = buildRuntimeGuardLua({
+      enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
+    });
+    const guardedSource = guardPrefix ? `${guardPrefix}\n${params.source}` : params.source;
+    if (Buffer.byteLength(guardedSource, 'utf8') > MAX_MERCURY_BYTES) {
       const wrapped = buildStreamingFallbackWrapper({
         scriptId: `Standalone_${crypto.randomBytes(4).toString('hex')}`,
         scriptName: 'Obfuscated Script',
         source: params.source,
         reasonNote: 'High-Speed Streaming Wrapper (>450 KB)',
         watermarkComment: '-- protected by keystone Lua',
+        enableAntiTamper,
+        enableAntiHook,
+        enableAntiDump,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'full',
       });
       return {
         engine: 'streaming',
@@ -1137,7 +1366,7 @@ export async function obfuscateLuaStandaloneAsync(params: {
     }
 
     const mercuryRes = await runMercuryObfuscate({
-      source: params.source,
+      source: guardedSource,
       preset: normalizeMercuryPreset(params.mercuryPreset),
       target: normalizeMercuryTarget(params.mercuryTarget),
     });
@@ -1166,6 +1395,11 @@ export async function obfuscateLuaStandaloneAsync(params: {
         source: params.source,
         reasonNote: 'High-Speed Streaming Wrapper (>250 KB)',
         watermarkComment: '-- protected by keystone Lua',
+        enableAntiTamper,
+        enableAntiHook,
+        enableAntiDump,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'full',
       });
       return {
         engine: 'streaming',
@@ -1190,6 +1424,8 @@ export async function obfuscateLuaStandaloneAsync(params: {
       enableAntiTamper,
       enableAntiHook,
       enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
     });
     return {
       engine: 'catph',
@@ -1222,6 +1458,11 @@ export async function obfuscateLuaStandaloneAsync(params: {
         source: params.source,
         reasonNote: `High-Speed Streaming Wrapper (>${oxyPreset === 'minimum' || oxyPreset === 'balanced' ? '2 MB' : '350 KB'})`,
         watermarkComment: '-- protected by keystone Lua',
+        enableAntiTamper,
+        enableAntiHook,
+        enableAntiDump,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'full',
       });
       return {
         engine: 'streaming',
@@ -1244,6 +1485,10 @@ export async function obfuscateLuaStandaloneAsync(params: {
       preset: oxyPreset,
       seed: seedValue,
       enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
     });
     return {
       engine: 'oxyfuscator',
@@ -1271,6 +1516,11 @@ export async function obfuscateLuaStandaloneAsync(params: {
         source: params.source,
         reasonNote: 'High-Speed Streaming Wrapper (>1 MB)',
         watermarkComment: '-- protected by Cirus Obfuscator',
+        enableAntiTamper,
+        enableAntiHook,
+        enableAntiDump,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'full',
       });
       return {
         engine: 'streaming',
@@ -1295,6 +1545,8 @@ export async function obfuscateLuaStandaloneAsync(params: {
       enableAntiTamper,
       enableAntiHook,
       enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
     });
     return {
       engine: 'cirus',
@@ -1322,6 +1574,11 @@ export async function obfuscateLuaStandaloneAsync(params: {
         source: params.source,
         reasonNote: 'High-Speed Streaming Wrapper (>1 MB)',
         watermarkComment: '-- protected by Boronide Obfuscator',
+        enableAntiTamper,
+        enableAntiHook,
+        enableAntiDump,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'full',
       });
       return {
         engine: 'streaming',
@@ -1346,6 +1603,8 @@ export async function obfuscateLuaStandaloneAsync(params: {
       enableAntiTamper,
       enableAntiHook,
       enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
     });
     return {
       engine: 'boronide',
@@ -1367,6 +1626,11 @@ export async function obfuscateLuaStandaloneAsync(params: {
         source: params.source,
         reasonNote: 'High-Speed Streaming Wrapper (>1 MB)',
         watermarkComment: '-- protected by IronBrew 2',
+        enableAntiTamper,
+        enableAntiHook,
+        enableAntiDump,
+        enableAntiEnvlog,
+        antiEnvlogMode: 'full',
       });
       return {
         engine: 'streaming',
@@ -1391,6 +1655,8 @@ export async function obfuscateLuaStandaloneAsync(params: {
       enableAntiTamper,
       enableAntiHook,
       enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
     });
     return {
       engine: 'ironbrew',
@@ -1410,6 +1676,7 @@ export async function obfuscateLuaStandaloneAsync(params: {
     enableAntiTamper,
     enableAntiHook,
     enableAntiDump,
+    enableAntiEnvlog,
     inputBytes,
     startMs,
   });
@@ -1422,11 +1689,19 @@ function obfuscateLuaStandaloneSync(params: {
   enableAntiTamper: boolean;
   enableAntiHook: boolean;
   enableAntiDump: boolean;
+  enableAntiEnvlog: boolean;
   inputBytes: number;
   startMs: number;
 }): StandaloneObfuscateResult {
-  const { inputBytes, startMs, seed: seedValue, enableAntiTamper, enableAntiHook, enableAntiDump } =
-    params;
+  const {
+    inputBytes,
+    startMs,
+    seed: seedValue,
+    enableAntiTamper,
+    enableAntiHook,
+    enableAntiDump,
+    enableAntiEnvlog,
+  } = params;
   const requestedEngine = params.engine;
 
   if (requestedEngine === 'streaming' || inputBytes > MAX_AZT_AST_BYTES) {
@@ -1439,6 +1714,11 @@ function obfuscateLuaStandaloneSync(params: {
           ? 'High-Speed Streaming Wrapper (>350 KB)'
           : 'High-Speed Streaming XOR + Shuffled Base64',
       watermarkComment: '-- protected by keystone Lua',
+      enableAntiTamper,
+      enableAntiHook,
+      enableAntiDump,
+      enableAntiEnvlog,
+      antiEnvlogMode: 'full',
     });
     return {
       engine: 'streaming',
@@ -1462,6 +1742,8 @@ function obfuscateLuaStandaloneSync(params: {
     enableAntiTamper,
     enableAntiHook,
     enableAntiDump,
+    enableAntiEnvlog,
+    antiEnvlogMode: 'full',
   });
 
   return {

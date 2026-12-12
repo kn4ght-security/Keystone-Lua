@@ -226,6 +226,7 @@ function WorkspaceApp() {
                 fsItem.obfuscatorEngine === 'ironbrew'
                   ? fsItem.obfuscatorEngine
                   : ('azt' as const),
+              enableAntiEnvlog: fsItem.enableAntiEnvlog !== false,
               sizeBytes: fsItem.sizeBytes,
               sourceType: fsItem.sourceType,
               originalFilename: fsItem.originalFilename || null,
@@ -1049,7 +1050,17 @@ function WorkspaceApp() {
                                 {log.scriptId}
                               </td>
                               <td className="py-3 px-4 font-mono text-slate-200 whitespace-nowrap">
-                                {log.layer}
+                                {log.layer === 'layer1_403'
+                                  ? '403 Endpoint'
+                                  : log.layer === 'layer2_bootstrap'
+                                    ? 'Bootstrap'
+                                    : log.layer === 'layer3_wrapper'
+                                      ? 'Loader Wrapper'
+                                      : log.layer === 'protected_payload'
+                                        ? 'Full Script'
+                                        : log.layer === 'auth_denied'
+                                          ? 'Auth Denied'
+                                          : log.layer}
                               </td>
                               <td className="py-3 px-4 text-slate-400 max-w-[200px] truncate">
                                 {log.clientType}

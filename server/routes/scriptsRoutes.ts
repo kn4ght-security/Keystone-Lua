@@ -25,6 +25,13 @@ import {
   type HostedObfuscatorEngine,
 } from '../storage.ts';
 
+function parseBoolFlag(val: unknown, fallback: boolean): boolean {
+  if (typeof val === 'boolean') return val;
+  if (val === 'true' || val === '1') return true;
+  if (val === 'false' || val === '0') return false;
+  return fallback;
+}
+
 export function registerScriptsRoutes(
   app: Express,
   requireWorkspaceAuth: NextFunction | RequestHandler,
@@ -37,6 +44,7 @@ export function registerScriptsRoutes(
     const scripts = listScripts().map((record) => ({
       ...record,
       endpointUrl: `${origin}/loader/V1/public/${record.id}.lua`,
+      wrapperUrl: `${origin}/loader/V1/wrapper/${record.id}.lua`,
       protectedUrl: `${origin}/loader/V1/protected/${record.id}.lua`,
       loadstring: buildLoadstringCode(origin, record.id, record.requireAuth),
     }));
@@ -51,6 +59,7 @@ export function registerScriptsRoutes(
         description?: unknown;
         requireAuth?: unknown;
         obfuscatorEngine?: unknown;
+        enableAntiEnvlog?: unknown;
         sizeBytes?: unknown;
         sourceType?: unknown;
         originalFilename?: unknown;
@@ -87,6 +96,7 @@ export function registerScriptsRoutes(
             description: typeof item.description === 'string' ? item.description : '',
             requireAuth: Boolean(item.requireAuth),
             obfuscatorEngine: normalizeHostedEngine(item.obfuscatorEngine),
+            enableAntiEnvlog: parseBoolFlag(item.enableAntiEnvlog, true),
             sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : item.sourceCode.length,
             sourceType: item.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
             originalFilename:
@@ -107,6 +117,7 @@ export function registerScriptsRoutes(
               source: item.sourceCode,
               sha256: restoredScript.sha256,
               engine: restoredScript.obfuscatorEngine,
+              enableAntiEnvlog: restoredScript.enableAntiEnvlog !== false,
             });
           }
         }
@@ -141,6 +152,7 @@ export function registerScriptsRoutes(
     const scripts = listScripts().map((record) => ({
       ...record,
       endpointUrl: `${origin}/loader/V1/public/${record.id}.lua`,
+      wrapperUrl: `${origin}/loader/V1/wrapper/${record.id}.lua`,
       protectedUrl: `${origin}/loader/V1/protected/${record.id}.lua`,
       loadstring: buildLoadstringCode(origin, record.id, record.requireAuth),
     }));
@@ -179,6 +191,7 @@ export function registerScriptsRoutes(
       const requireAuth =
         body.requireAuth === true || body.requireAuth === 'true' || body.requireAuth === '1';
       const obfuscatorEngine: HostedObfuscatorEngine = normalizeHostedEngine(body.obfuscatorEngine);
+      const enableAntiEnvlog = parseBoolFlag(body.enableAntiEnvlog, true);
 
       if (!rawName || rawName.length > 100) {
         res.status(400).json({ error: 'Script name is required (max 100 characters).' });
@@ -235,6 +248,7 @@ export function registerScriptsRoutes(
           codeBuffer,
           requireAuth,
           obfuscatorEngine,
+          enableAntiEnvlog,
           sourceType,
           originalFilename,
         });
@@ -244,12 +258,14 @@ export function registerScriptsRoutes(
           source: codeBuffer.toString('utf8'),
           sha256: record.sha256,
           engine: record.obfuscatorEngine,
+          enableAntiEnvlog: record.enableAntiEnvlog !== false,
         });
         const origin = getRequestOrigin(req);
         res.status(201).json({
           script: {
             ...record,
             endpointUrl: `${origin}/loader/V1/public/${record.id}.lua`,
+            wrapperUrl: `${origin}/loader/V1/wrapper/${record.id}.lua`,
             protectedUrl: `${origin}/loader/V1/protected/${record.id}.lua`,
             loadstring: buildLoadstringCode(origin, record.id, record.requireAuth),
           },
@@ -333,6 +349,7 @@ export function registerScriptsRoutes(
     const requireAuth =
       body.requireAuth === true || body.requireAuth === 'true' || body.requireAuth === '1';
     const obfuscatorEngine: HostedObfuscatorEngine = normalizeHostedEngine(body.obfuscatorEngine);
+    const enableAntiEnvlog = parseBoolFlag(body.enableAntiEnvlog, true);
     const sourceType = body.sourceType === 'uploaded' ? 'uploaded' : 'pasted';
     const originalFilename =
       typeof body.originalFilename === 'string' && body.originalFilename.trim()
@@ -395,6 +412,7 @@ export function registerScriptsRoutes(
         codeBuffer: fullBuffer,
         requireAuth,
         obfuscatorEngine,
+        enableAntiEnvlog,
         sourceType,
         originalFilename,
       });
@@ -404,12 +422,14 @@ export function registerScriptsRoutes(
         source: fullBuffer.toString('utf8'),
         sha256: record.sha256,
         engine: record.obfuscatorEngine,
+        enableAntiEnvlog: record.enableAntiEnvlog !== false,
       });
       const origin = getRequestOrigin(req);
       res.status(201).json({
         script: {
           ...record,
           endpointUrl: `${origin}/loader/V1/public/${record.id}.lua`,
+          wrapperUrl: `${origin}/loader/V1/wrapper/${record.id}.lua`,
           protectedUrl: `${origin}/loader/V1/protected/${record.id}.lua`,
           loadstring: buildLoadstringCode(origin, record.id, record.requireAuth),
         },
@@ -427,10 +447,21 @@ export function registerScriptsRoutes(
       res.status(400).json({ error: 'Invalid script ID' });
       return;
     }
-    const body = req.body as { requireAuth?: unknown; obfuscatorEngine?: unknown };
-    const updates: { requireAuth?: boolean; obfuscatorEngine?: HostedObfuscatorEngine } = {};
+    const body = req.body as {
+      requireAuth?: unknown;
+      obfuscatorEngine?: unknown;
+      enableAntiEnvlog?: unknown;
+    };
+    const updates: {
+      requireAuth?: boolean;
+      obfuscatorEngine?: HostedObfuscatorEngine;
+      enableAntiEnvlog?: boolean;
+    } = {};
     if (typeof body.requireAuth === 'boolean') {
       updates.requireAuth = body.requireAuth;
+    }
+    if (typeof body.enableAntiEnvlog === 'boolean') {
+      updates.enableAntiEnvlog = body.enableAntiEnvlog;
     }
     if (
       body.obfuscatorEngine === 'azt' ||
@@ -443,8 +474,12 @@ export function registerScriptsRoutes(
     ) {
       updates.obfuscatorEngine = body.obfuscatorEngine;
     }
-    if (updates.requireAuth === undefined && updates.obfuscatorEngine === undefined) {
-      res.status(400).json({ error: 'requireAuth or obfuscatorEngine is required' });
+    if (
+      updates.requireAuth === undefined &&
+      updates.obfuscatorEngine === undefined &&
+      updates.enableAntiEnvlog === undefined
+    ) {
+      res.status(400).json({ error: 'requireAuth, obfuscatorEngine, or enableAntiEnvlog is required' });
       return;
     }
     const updated = updateScriptSettings(scriptId, updates);
@@ -453,7 +488,7 @@ export function registerScriptsRoutes(
       return;
     }
     invalidateCompiledScriptCache(scriptId);
-    if (updates.obfuscatorEngine) {
+    if (updates.obfuscatorEngine || updates.enableAntiEnvlog !== undefined) {
       const source = getScriptSource(updated.id);
       if (source) {
         prewarmHostedScript({
@@ -462,6 +497,7 @@ export function registerScriptsRoutes(
           source,
           sha256: updated.sha256,
           engine: updated.obfuscatorEngine,
+          enableAntiEnvlog: updated.enableAntiEnvlog !== false,
         });
       }
     }
@@ -470,6 +506,7 @@ export function registerScriptsRoutes(
       script: {
         ...updated,
         endpointUrl: `${origin}/loader/V1/public/${updated.id}.lua`,
+        wrapperUrl: `${origin}/loader/V1/wrapper/${updated.id}.lua`,
         protectedUrl: `${origin}/loader/V1/protected/${updated.id}.lua`,
         loadstring: buildLoadstringCode(origin, updated.id, updated.requireAuth),
       },

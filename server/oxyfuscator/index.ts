@@ -23,6 +23,10 @@ export function obfuscateOxy(source: string, options: OxyfuscatorOptions): {
       preset,
       seed,
       enableAntiTamper: options.enableAntiTamper ?? true,
+      enableAntiHook: options.enableAntiHook ?? true,
+      enableAntiDump: options.enableAntiDump ?? true,
+      enableAntiEnvlog: options.enableAntiEnvlog ?? true,
+      antiEnvlogMode: options.antiEnvlogMode ?? 'full',
     },
     random: new XorShift32(seed),
   };

@@ -1,4 +1,11 @@
 import crypto from 'crypto';
+import {
+  buildLuaChecksumHelper,
+  buildPreCompileHookCheck,
+  buildRuntimeGuardLua,
+  computeLuaChecksumBytes,
+  computeLuaChecksumString,
+} from '../runtimeGuards.ts';
 import { tokenize } from '../oxyfuscator/tokenizer.ts';
 import {
   MAX_BORONIDE_BYTES,
@@ -14,6 +21,8 @@ export interface BoronideObfuscateOptions {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }
 
 export interface BoronideObfuscateStats {
@@ -228,33 +237,18 @@ function buildBoronideGuardSnippet(params: {
   enableAntiTamper: boolean;
   enableAntiHook: boolean;
   enableAntiDump: boolean;
+  enableAntiEnvlog: boolean;
+  antiEnvlogMode: 'fast' | 'full';
   errFn: string;
 }): string {
-  const parts: string[] = [];
-
-  if (params.enableAntiTamper) {
-    // Safe runtime primitive sanity checks without Boronide's CHECKLINE/VERIFY infinite hang
-    parts.push(
-      `local _nf={error,pcall,rawget,rawset,setmetatable,getmetatable,type,select,tonumber};` +
-        `for _i=1,#_nf do if type(_nf[_i])~="function" then ${params.errFn}() end end;` +
-        `local _ta,_tb={},{};local _tc=setmetatable({[_ta]=_tb},{__index=function()return _ta end});` +
-        `if type(false)~="boolean" or rawget(_tc,_ta)~=_tb or rawget(_tc,1)~=nil or _tc[1]~=_ta or select("#",nil,false,1)~=3 then ${params.errFn}() end;`
-    );
-  }
-
-  if (params.enableAntiHook) {
-    parts.push(
-      `if type(debug)=="table" and type(debug.gethook)=="function" then local _oh,_hk=pcall(debug.gethook);if _oh and _hk~=nil and _hk~="" then ${params.errFn}() end end;`
-    );
-  }
-
-  if (params.enableAntiDump) {
-    parts.push(
-      `if type(string)=="table" then pcall(function()string.dump=function()return error("[403] Dump blocked",0)end end) end;`
-    );
-  }
-
-  return parts.join('');
+  return buildRuntimeGuardLua({
+    enableAntiTamper: params.enableAntiTamper,
+    enableAntiHook: params.enableAntiHook,
+    enableAntiDump: params.enableAntiDump,
+    enableAntiEnvlog: params.enableAntiEnvlog,
+    antiEnvlogMode: params.antiEnvlogMode,
+    failCall: `${params.errFn}()`,
+  });
 }
 
 export function obfuscateBoronide(
@@ -277,6 +271,8 @@ export function obfuscateBoronide(
   const enableAntiTamper = opts.enableAntiTamper ?? true;
   const enableAntiHook = opts.enableAntiHook ?? true;
   const enableAntiDump = opts.enableAntiDump ?? true;
+  const enableAntiEnvlog = opts.enableAntiEnvlog ?? true;
+  const antiEnvlogMode = opts.antiEnvlogMode === 'fast' ? 'fast' : 'full';
 
   const prep = preprocessLuauSource(source);
   const srcBytes = Buffer.from(prep.stripped, 'utf8');
@@ -365,7 +361,15 @@ export function obfuscateBoronide(
   const vGByte2 = genVar();
   const vGByte4 = genVar();
   const vVmExec = genVar();
+  const vHashFn = genVar();
   const vRunner = genVar();
+
+  const alphaChecksum = computeLuaChecksumString(alpha);
+  const chunkChecksum = computeLuaChecksumString(encodedVmChunk);
+  const payloadChecksum = computeLuaChecksumString(encodedPayload);
+  const pKeyChecksum = computeLuaChecksumBytes(primaryKey);
+  const sKeyChecksum = computeLuaChecksumBytes(secondaryKey);
+  const decodedChecksum = computeLuaChecksumBytes(srcBytes);
 
   const vmParts: string[] = [];
 
@@ -376,6 +380,8 @@ export function obfuscateBoronide(
     enableAntiTamper,
     enableAntiHook,
     enableAntiDump,
+    enableAntiEnvlog,
+    antiEnvlogMode,
     errFn: vErr,
   });
   if (guardCode) {
@@ -395,6 +401,16 @@ export function obfuscateBoronide(
   vmParts.push(`local ${vSKey}={${secondaryKey.join(',')}};`);
   vmParts.push(`local ${vChunkStr}="${encodedVmChunk}";`);
   vmParts.push(`local ${vPayloadStr}="${encodedPayload}";`);
+
+  if (enableAntiTamper) {
+    vmParts.push(buildLuaChecksumHelper(vHashFn));
+    vmParts.push(
+      `if ${vHashFn}(${vAlpha})~=${alphaChecksum} or ${vHashFn}(${vChunkStr})~=${chunkChecksum} or ${vHashFn}(${vPayloadStr})~=${payloadChecksum} then ${vErr}() end;` +
+        `local _kh1,_kh2=0,0;for _ki=1,#${vPKey} do _kh1=(_kh1*131+${vPKey}[_ki]+_ki)%2147483647 end;` +
+        `for _ki=1,#${vSKey} do _kh2=(_kh2*131+${vSKey}[_ki]+_ki)%2147483647 end;` +
+        `if _kh1~=${pKeyChecksum} or _kh2~=${sKeyChecksum} then ${vErr}() end;`
+    );
+  }
 
   // Alphabet lookup map
   vmParts.push(
@@ -473,17 +489,22 @@ export function obfuscateBoronide(
       return `${kw} _op==${opLoadConsts} then if _hasConst~=0 then ${vChunkTbl}.Const[0]=_rc==1 and ${vConstTbl}[0] or true end;_stk[_ra]=${vChunkTbl}.Const[0];`;
     }
     if (opId === opDecodePayload) {
-      return `${kw} _op==${opDecodePayload} then _stk[_ra]=${vDecodeStream}(${vPayloadStr},${vChunkTbl}.RawLen);${vPayloadStr}="";${vAlphaMap}=nil;`;
+      return (
+        `${kw} _op==${opDecodePayload} then _stk[_ra]=${vDecodeStream}(${vPayloadStr},${vChunkTbl}.RawLen);` +
+        `${vPayloadStr}="";${vAlpha}="";${vPKey}=nil;${vSKey}=nil;${vAlphaMap}=nil;` +
+        (enableAntiTamper ? `if ${vHashFn}(_stk[_ra])~=${decodedChecksum} then ${vErr}() end;` : '')
+      );
     }
     if (opId === opSuperCompile) {
       return (
         `${kw} _op==${opSuperCompile} then local _ld=_stk[_rb-2];local _src=_stk[_rb];_stk[_rb]=nil;` +
+        buildPreCompileHookCheck(enableAntiHook, '_ld', `${vErr}()`) +
         `local _fn,_ce;if loadstring and setfenv then _fn,_ce=loadstring(_src,"@boronide");if _fn and type(${vEnv})=="table" then pcall(setfenv,_fn,${vEnv}) end elseif load then _fn,_ce=load(_src,"@boronide","t",${vEnv}) else _fn,_ce=_ld(_src,"@boronide") end;` +
-        `_src="";if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;_stk[_ra]=_fn;`
+        `_src="";${vEnv}=nil;if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;_stk[_ra]=_fn;`
       );
     }
     if (opId === opReturn) {
-      return `${kw} _op==${opReturn} then ${vRunner}=_stk[_ra];break;`;
+      return `${kw} _op==${opReturn} then ${vRunner}=_stk[_ra];${vChunkTbl}=nil;${vConstTbl}=nil;break;`;
     }
     // Decoy VM instruction handlers for standard & maximum presets
     const decoyA = randInt(rng, 100, 9999);

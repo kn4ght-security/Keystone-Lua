@@ -65,6 +65,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
   const [enableAntiTamper, setEnableAntiTamper] = useState(true);
   const [enableAntiHook, setEnableAntiHook] = useState(true);
   const [enableAntiDump, setEnableAntiDump] = useState(true);
+  const [enableAntiEnvlog, setEnableAntiEnvlog] = useState(true);
 
   const [busy, setBusy] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
@@ -134,6 +135,7 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
           enableAntiTamper,
           enableAntiHook,
           enableAntiDump,
+          enableAntiEnvlog,
           preset:
             engine === 'mercury'
               ? mercuryPreset
@@ -485,69 +487,30 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
 
         {/* Engine Options */}
         {engine === 'mercury' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42] items-center">
-            <div>
-              <label
-                htmlFor="obf-mercury-target"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                Target Runtime
-              </label>
-              <select
-                id="obf-mercury-target"
-                value={mercuryTarget}
-                onChange={(e) => setMercuryTarget(e.target.value as MercuryTarget)}
-                className="w-full px-3 py-2 text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
-              >
-                <option value="roblox">Roblox (roblox)</option>
-                <option value="luau">Standard Luau (luau)</option>
-              </select>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Uses the official Mercury API up to 450 KB (queued 1 concurrent request per server key).
-            </p>
-          </div>
-        ) : engine === 'oxyfuscator' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42] items-center">
-            <div>
-              <label htmlFor="obf-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
-                Custom Seed (Optional)
-              </label>
-              <input
-                id="obf-seed"
-                type="text"
-                value={seedInput}
-                onChange={(e) => setSeedInput(e.target.value)}
-                placeholder="Auto random seed"
-                className="w-full px-3 py-2 text-xs font-mono bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-              />
-            </div>
-            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer pt-4 sm:pt-0">
-              <input
-                type="checkbox"
-                checked={enableAntiTamper}
-                onChange={(e) => setEnableAntiTamper(e.target.checked)}
-                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
-              />
-              <span>Anti-Tamper Guard</span>
-            </label>
-          </div>
-        ) : engine === 'cirus' || engine === 'boronide' || engine === 'ironbrew' ? (
           <div className="space-y-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
-            <div>
-              <label htmlFor="obf-vm-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
-                Custom Seed (Optional)
-              </label>
-              <input
-                id="obf-vm-seed"
-                type="text"
-                value={seedInput}
-                onChange={(e) => setSeedInput(e.target.value)}
-                placeholder="Auto random seed"
-                className="w-full px-3 py-2 text-xs font-mono bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+              <div>
+                <label
+                  htmlFor="obf-mercury-target"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Target Runtime
+                </label>
+                <select
+                  id="obf-mercury-target"
+                  value={mercuryTarget}
+                  onChange={(e) => setMercuryTarget(e.target.value as MercuryTarget)}
+                  className="w-full px-3 py-2 text-xs bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 focus:outline-none focus:border-sky-400"
+                >
+                  <option value="roblox">Roblox (roblox)</option>
+                  <option value="luau">Standard Luau (luau)</option>
+                </select>
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Uses the official Mercury API up to 450 KB (queued 1 concurrent request per server key).
+              </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
               <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
@@ -575,10 +538,76 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 />
                 <span>Anti-Dump</span>
               </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiEnvlog}
+                  onChange={(e) => setEnableAntiEnvlog(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Envlog</span>
+              </label>
+            </div>
+          </div>
+        ) : engine === 'oxyfuscator' ||
+          engine === 'cirus' ||
+          engine === 'boronide' ||
+          engine === 'ironbrew' ? (
+          <div className="space-y-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
+            <div>
+              <label htmlFor="obf-vm-seed" className="block text-xs font-medium text-slate-300 mb-1.5">
+                Custom Seed (Optional)
+              </label>
+              <input
+                id="obf-vm-seed"
+                type="text"
+                value={seedInput}
+                onChange={(e) => setSeedInput(e.target.value)}
+                placeholder="Auto random seed"
+                className="w-full px-3 py-2 text-xs font-mono bg-[#121722] border border-[#252E42] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiTamper}
+                  onChange={(e) => setEnableAntiTamper(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Tamper</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiHook}
+                  onChange={(e) => setEnableAntiHook(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Hook</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiDump}
+                  onChange={(e) => setEnableAntiDump(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Dump</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiEnvlog}
+                  onChange={(e) => setEnableAntiEnvlog(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+                />
+                <span>Anti-Envlog</span>
+              </label>
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-lg bg-[#0B0E14] border border-[#252E42]">
             <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -605,6 +634,15 @@ export function ObfuscatorPanel({ token, onUseInLoadstring }: ObfuscatorPanelPro
                 className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
               />
               <span>Anti-Dump</span>
+            </label>
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableAntiEnvlog}
+                onChange={(e) => setEnableAntiEnvlog(e.target.checked)}
+                className="h-4 w-4 rounded border-[#252E42] bg-[#121722] accent-sky-400"
+              />
+              <span>Anti-Envlog</span>
             </label>
           </div>
         )}

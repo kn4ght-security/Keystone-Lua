@@ -352,6 +352,7 @@ export interface PersistedUserScript {
   description: string;
   requireAuth: boolean;
   obfuscatorEngine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string;
@@ -395,6 +396,7 @@ export async function saveScriptToFirestore(
       script.obfuscatorEngine === 'ironbrew'
         ? script.obfuscatorEngine
         : 'azt',
+    enableAntiEnvlog: script.enableAntiEnvlog !== false,
     sizeBytes: Math.max(1, Math.min(41_943_040, Math.floor(script.sizeBytes || 1))),
     sourceType: script.sourceType === 'uploaded' ? 'uploaded' : 'pasted',
     originalFilename: (script.originalFilename || '').slice(0, 120),

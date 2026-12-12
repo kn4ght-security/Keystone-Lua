@@ -113,6 +113,10 @@
           "enum": ["azt", "catph", "mercury", "oxyfuscator", "cirus", "boronide", "ironbrew"],
           "description": "Obfuscator compiler engine used to build the protected script."
         },
+        "enableAntiEnvlog": {
+          "type": "boolean",
+          "description": "Whether Anti-Envlog runtime protection is enabled."
+        },
         "sizeBytes": {
           "type": "integer",
           "description": "Original Lua source payload size in bytes."

@@ -1,4 +1,11 @@
 import crypto from 'crypto';
+import {
+  buildLuaChecksumHelper,
+  buildPreCompileHookCheck,
+  buildRuntimeGuardLua,
+  computeLuaChecksumBytes,
+  computeLuaChecksumString,
+} from '../runtimeGuards.ts';
 
 export type CirusTier = 'cat' | 'fox' | 'tiger';
 
@@ -8,6 +15,8 @@ export interface CirusObfuscateOptions {
   enableAntiTamper?: boolean;
   enableAntiHook?: boolean;
   enableAntiDump?: boolean;
+  enableAntiEnvlog?: boolean;
+  antiEnvlogMode?: 'fast' | 'full';
 }
 
 export interface CirusObfuscateResult {
@@ -383,29 +392,18 @@ function buildExecutorSafeGuardBlock(params: {
   enableAntiTamper: boolean;
   enableAntiHook: boolean;
   enableAntiDump: boolean;
+  enableAntiEnvlog: boolean;
+  antiEnvlogMode: 'fast' | 'full';
   failErrFn: string;
 }): string {
-  const pieces: string[] = [];
-
-  if (params.enableAntiTamper) {
-    pieces.push(
-      `local _slc=false;local function _fsl()error("runtime error-1501",0)end;local function _check_std()if _slc then _fsl() end;_slc=true;local nfs={error,pcall,math.floor,getmetatable,select,rawget,xpcall,tostring,rawequal,tonumber,type};for i=1,#nfs do if type(nfs[i])~="function" then _fsl() end end;local o1,o2={},{};local tt=setmetatable({[o1]=o2},{__index=function()return o1 end});if type(o1)~="table" or type(false)~="boolean" or type(0)~="number" or not rawequal(o1,o1) or rawequal(o1,o2) or rawget(tt,o1)~=o2 or rawget(tt,1)~=nil or tt[1]~=o1 or type(getmetatable(tt))~="table" or tonumber(" -23 ")~=-23 or tonumber("not-a-number")~=nil or math.floor(-1.25)~=-2 or select("#",nil,false,nil)~=3 then _fsl() end;local ok,a,b=pcall(function()return o1,nil end);if not ok or not rawequal(a,o1) or b~=nil then _fsl() end;local ok2,er=pcall(function()error(o1,0)end);if ok2 or not rawequal(er,o1) then _fsl() end;return 10437774 end;local _mk=_check_std();`
-    );
-  }
-
-  if (params.enableAntiHook) {
-    pieces.push(
-      `if type(debug)=="table" and type(debug.gethook)=="function" then local _okh,_hk=pcall(debug.gethook);if _okh and _hk~=nil and _hk~="" then ${params.failErrFn}() end end;`
-    );
-  }
-
-  if (params.enableAntiDump) {
-    pieces.push(
-      `if type(string)=="table" then pcall(function()string.dump=function()return error("[403] Dump blocked",0)end end) end;`
-    );
-  }
-
-  return pieces.join('');
+  return buildRuntimeGuardLua({
+    enableAntiTamper: params.enableAntiTamper,
+    enableAntiHook: params.enableAntiHook,
+    enableAntiDump: params.enableAntiDump,
+    enableAntiEnvlog: params.enableAntiEnvlog,
+    antiEnvlogMode: params.antiEnvlogMode,
+    failCall: `${params.failErrFn}()`,
+  });
 }
 
 export function obfuscateCirus(
@@ -428,6 +426,8 @@ export function obfuscateCirus(
   const enableAntiTamper = opts.enableAntiTamper ?? true;
   const enableAntiHook = opts.enableAntiHook ?? true;
   const enableAntiDump = opts.enableAntiDump ?? true;
+  const enableAntiEnvlog = opts.enableAntiEnvlog ?? true;
+  const antiEnvlogMode = opts.antiEnvlogMode === 'fast' ? 'fast' : 'full';
 
   const expandedSource = expandCirusMacros(source);
   const srcBytes = Buffer.from(expandedSource, 'utf8');
@@ -521,7 +521,13 @@ export function obfuscateCirus(
   const vSmTbl = genName();
   const vSmCur = genName();
   const vSmChk = genName();
+  const vHashFn = genName();
   const vRunner = genName();
+
+  const alphaChecksum = computeLuaChecksumString(alpha);
+  const payloadChecksum = computeLuaChecksumString(payload);
+  const keyChecksum = computeLuaChecksumBytes(key);
+  const decodedChecksum = computeLuaChecksumBytes(srcBytes);
 
   const parts: string[] = [];
   parts.push(`local _z=(getfenv and(getfenv(1)or getfenv(0)))or _ENV or _G;`);
@@ -532,6 +538,8 @@ export function obfuscateCirus(
     enableAntiTamper,
     enableAntiHook,
     enableAntiDump,
+    enableAntiEnvlog,
+    antiEnvlogMode,
     failErrFn: vErrFn,
   });
   if (guardBlock) {
@@ -542,9 +550,17 @@ export function obfuscateCirus(
   parts.push(`local ${vPayload}="${escapeLuaDoubleQuoted(payload)}";`);
   parts.push(`local ${vKey}={${key.join(',')}};`);
 
+  if (enableAntiTamper) {
+    parts.push(buildLuaChecksumHelper(vHashFn));
+    parts.push(
+      `if ${vHashFn}(${vAlpha})~=${alphaChecksum} or ${vHashFn}(${vPayload})~=${payloadChecksum} then ${vErrFn}() end;` +
+        `local _kh=0;for _ki=1,#${vKey} do _kh=(_kh*131+${vKey}[_ki]+_ki)%2147483647 end;if _kh~=${keyChecksum} then ${vErrFn}() end;`
+    );
+  }
+
   // Fast O(1) nibble XOR fallback when bit32.bxor is unavailable (e.g. plain Lua 5.1/5.4)
   parts.push(
-    `local ${vBx}=bit32 and bit32.bxor;if not ${vBx} then local _nx={};for a=0,15 do local rw={};for b=0,15 do local r,p,x,y=0,1,a,b;for _=1,4 do local ax,by=x%2,y%2;if ax~=by then r=r+p end;x=(x-ax)*0.5;y=(y-by)*0.5;p=p*2 end;rw[b]=r end;_nx[a]=rw end;${vBx}=function(a,b)local al,bl=a%16,b%16;return _nx[(a-al)/16][(b-bl)/16]*16+_nx[al][bl]end end;`
+    `local ${vBx}=bit32 and bit32.bxor;if not ${vBx} then local _nx={};for a=0,15 do local rw={};for b=0,15 do local r,p,x,y=0,1,a,b;for _=1,4 do local ax,by=x%2,y%2;if ax~=by then r=r+p end;x=(x-ax)*0.5;y=(y-by)*0.5;p=p*2 end;rw[b]=r end;_nx[a]=rw end;${vBx}=function(a,b)local al,bl=a%16,b%16;return _nx[(a-al)/16][(b-bl)/16]*16+_nx[al][bl] end end;`
   );
 
   // O(N) byte-map decoder with Luau buffer.create fast path + chunked LUT fallback
@@ -567,8 +583,12 @@ export function obfuscateCirus(
       `_ci=_ci+1;${vOut}[_ci]=_ch[_v];_idx=_idx+1;if _ci>=4095 then _cks[#_cks+1]=_tc(${vOut},"",1,_ci);_ci=0 end;end;` +
       `if _ci>0 then _cks[#_cks+1]=_tc(${vOut},"",1,_ci)end;_src=_tc(_cks);` +
       `end end;` +
-      `${vPayload}="";${vMap}=nil;`
+      `${vPayload}="";${vAlpha}="";${vKey}=nil;${vMap}=nil;_r="";`
   );
+
+  if (enableAntiTamper) {
+    parts.push(`if ${vHashFn}(_src)~=${decodedChecksum} then ${vErrFn}() end;`);
+  }
 
   // Deduplicated elseif op ladder
   const usedOpcodes = new Set<number>([0]);
@@ -602,14 +622,15 @@ export function obfuscateCirus(
   }
   parts.push(`[${endState}]={${endChk},function()return ${endState},${endChk};end}};`);
   parts.push(
-    `local ${vSmCur},${vSmChk}=${startState},${startChk};while ${vSmCur}~=${endState} do local _st=${vSmTbl}[${vSmCur}];if not _st or _st[1]~=${vSmChk} then ${vErrFn}() end;${vSmCur},${vSmChk}=_st[2]();end;`
+    `local ${vSmCur},${vSmChk}=${startState},${startChk};while ${vSmCur}~=${endState} do local _st=${vSmTbl}[${vSmCur}];if not _st or _st[1]~=${vSmChk} then ${vErrFn}() end;${vSmCur},${vSmChk}=_st[2]();end;${vSmTbl}=nil;`
   );
 
   // Compile decoded source & clear decoded string reference immediately
   parts.push(
     `local _ld=loadstring or load;if type(_ld)~="function" then ${vErrFn}() end;` +
+      buildPreCompileHookCheck(enableAntiHook, '_ld', `${vErrFn}()`) +
       `local _fn,_ce;if loadstring and setfenv then _fn,_ce=loadstring(_src,"@cirus");if _fn and type(_z)=="table" then pcall(setfenv,_fn,_z) end elseif load then _fn,_ce=load(_src,"@cirus","t",_z) else _fn,_ce=_ld(_src,"@cirus") end;` +
-      `_src="";if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;` +
+      `_src="";_z=nil;if not _fn then return error("[0x1] Compilation error: "..tostring(_ce),0) end;` +
       `${vRunner}=_fn;`
   );
 

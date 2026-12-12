@@ -237,6 +237,7 @@ export async function restoreWorkspaceRecords(
       description: string;
       requireAuth: boolean;
       obfuscatorEngine?: HostedObfuscatorEngine;
+      enableAntiEnvlog?: boolean;
       sizeBytes: number;
       sourceType: 'pasted' | 'uploaded';
       originalFilename: string | null;
@@ -289,6 +290,7 @@ async function uploadInChunks(
     description: string;
     requireAuth: boolean;
     obfuscatorEngine: HostedObfuscatorEngine;
+    enableAntiEnvlog: boolean;
     sourceType: 'uploaded' | 'pasted';
     originalFilename: string | null;
   }
@@ -326,6 +328,7 @@ async function uploadInChunks(
       description: meta.description,
       requireAuth: meta.requireAuth,
       obfuscatorEngine: meta.obfuscatorEngine,
+      enableAntiEnvlog: meta.enableAntiEnvlog,
       sourceType: meta.sourceType,
       originalFilename: meta.originalFilename,
     }),
@@ -344,6 +347,7 @@ export async function createLoadstringScript(
     description: string;
     requireAuth: boolean;
     obfuscatorEngine: HostedObfuscatorEngine;
+    enableAntiEnvlog: boolean;
     file: File | null;
     code: string;
   }
@@ -359,6 +363,7 @@ export async function createLoadstringScript(
         description: payload.description,
         requireAuth: payload.requireAuth,
         obfuscatorEngine: payload.obfuscatorEngine,
+        enableAntiEnvlog: payload.enableAntiEnvlog,
         sourceType: 'uploaded',
         originalFilename: payload.file.name,
       });
@@ -369,6 +374,7 @@ export async function createLoadstringScript(
     form.append('description', payload.description);
     form.append('requireAuth', String(payload.requireAuth));
     form.append('obfuscatorEngine', payload.obfuscatorEngine);
+    form.append('enableAntiEnvlog', String(payload.enableAntiEnvlog));
     form.append('file', payload.file);
     const res = await fetch('/api/scripts', {
       method: 'POST',
@@ -392,6 +398,7 @@ export async function createLoadstringScript(
       description: payload.description,
       requireAuth: payload.requireAuth,
       obfuscatorEngine: payload.obfuscatorEngine,
+      enableAntiEnvlog: payload.enableAntiEnvlog,
       sourceType: 'pasted',
       originalFilename: null,
     });
@@ -405,6 +412,7 @@ export async function createLoadstringScript(
       description: payload.description,
       requireAuth: payload.requireAuth,
       obfuscatorEngine: payload.obfuscatorEngine,
+      enableAntiEnvlog: payload.enableAntiEnvlog,
       code: payload.code,
     }),
   });
@@ -496,7 +504,7 @@ export async function fetchAccessLogs(token: string): Promise<AccessLogItem[]> {
 export async function simulateLayer(
   token: string,
   scriptId: string,
-  payload: { layer: 'layer1' | 'payload'; scriptKey?: string; hwid?: string }
+  payload: { layer: 'layer1' | 'bootstrap' | 'wrapper' | 'payload'; scriptKey?: string; hwid?: string }
 ): Promise<LayerSimulationResult> {
   const res = await fetch(`/api/inspector/${encodeURIComponent(scriptId)}/simulate`, {
     method: 'POST',
@@ -553,6 +561,7 @@ export async function obfuscateLuaCode(
     enableAntiTamper: boolean;
     enableAntiHook: boolean;
     enableAntiDump: boolean;
+    enableAntiEnvlog: boolean;
     preset?: MercuryPreset | OxyPreset | CirusTier | BoronidePreset | IronBrewPreset;
     target?: MercuryTarget;
   },
@@ -581,6 +590,7 @@ export async function obfuscateLuaCode(
           enableAntiTamper: payload.enableAntiTamper,
           enableAntiHook: payload.enableAntiHook,
           enableAntiDump: payload.enableAntiDump,
+          enableAntiEnvlog: payload.enableAntiEnvlog,
           preset: payload.preset,
           target: payload.target,
         }),
@@ -603,6 +613,7 @@ export async function obfuscateLuaCode(
     form.append('enableAntiTamper', String(payload.enableAntiTamper));
     form.append('enableAntiHook', String(payload.enableAntiHook));
     form.append('enableAntiDump', String(payload.enableAntiDump));
+    form.append('enableAntiEnvlog', String(payload.enableAntiEnvlog));
 
     const res = await fetch('/api/obfuscate', {
       method: 'POST',
@@ -636,6 +647,7 @@ export async function obfuscateLuaCode(
         enableAntiTamper: payload.enableAntiTamper,
         enableAntiHook: payload.enableAntiHook,
         enableAntiDump: payload.enableAntiDump,
+        enableAntiEnvlog: payload.enableAntiEnvlog,
         preset: payload.preset,
         target: payload.target,
       }),
@@ -659,6 +671,7 @@ export async function obfuscateLuaCode(
       enableAntiTamper: payload.enableAntiTamper,
       enableAntiHook: payload.enableAntiHook,
       enableAntiDump: payload.enableAntiDump,
+      enableAntiEnvlog: payload.enableAntiEnvlog,
       preset: payload.preset,
       target: payload.target,
     }),

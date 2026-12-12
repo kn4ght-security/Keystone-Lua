@@ -13,6 +13,7 @@ export interface ScriptItem {
   description: string;
   requireAuth: boolean;
   obfuscatorEngine?: HostedObfuscatorEngine;
+  enableAntiEnvlog?: boolean;
   sizeBytes: number;
   sourceType: 'pasted' | 'uploaded';
   originalFilename: string | null;
@@ -22,6 +23,7 @@ export interface ScriptItem {
   execCount: number;
   blockedCount: number;
   endpointUrl: string;
+  wrapperUrl?: string;
   protectedUrl: string;
   loadstring: string;
 }
@@ -42,14 +44,19 @@ export interface AuthKeyItem {
 export interface AccessLogItem {
   id: string;
   scriptId: string;
-  layer: 'layer1_403' | 'protected_payload' | 'auth_denied';
+  layer:
+    | 'layer1_403'
+    | 'layer2_bootstrap'
+    | 'layer3_wrapper'
+    | 'protected_payload'
+    | 'auth_denied';
   clientType: string;
   outcome: string;
   timestamp: string;
 }
 
 export interface LayerSimulationResult {
-  layer: 'layer1' | 'payload';
+  layer: 'layer1' | 'bootstrap' | 'wrapper' | 'payload';
   httpStatus: number;
   contentType?: string;
   preview: string;

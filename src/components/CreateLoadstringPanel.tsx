@@ -41,6 +41,7 @@ export function CreateLoadstringPanel({
   const [code, setCode] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [requireAuth, setRequireAuth] = useState(true);
+  const [enableAntiEnvlog, setEnableAntiEnvlog] = useState(true);
   const [obfuscatorEngine, setObfuscatorEngine] = useState<HostedObfuscatorEngine>('azt');
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -138,6 +139,7 @@ export function CreateLoadstringPanel({
         description: description.trim(),
         requireAuth,
         obfuscatorEngine,
+        enableAntiEnvlog,
         file: selectedFile,
         code,
       });
@@ -390,28 +392,47 @@ export function CreateLoadstringPanel({
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={requireAuth}
-                onChange={(e) => setRequireAuth(e.target.checked)}
-                className="mt-1 h-4 w-4 rounded border-[#252E42] bg-[#0B0E14] accent-sky-400"
-              />
-              <div>
-                <span className="block text-sm font-medium text-slate-100">
-                  Require Lua Authentication Key (script_key)
-                </span>
-                <span className="block text-xs text-slate-400 mt-0.5">
-                  Verifies an active key and HWID before serving the full obfuscated script.
-                </span>
-              </div>
-            </label>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="space-y-3">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requireAuth}
+                  onChange={(e) => setRequireAuth(e.target.checked)}
+                  className="mt-1 h-4 w-4 rounded border-[#252E42] bg-[#0B0E14] accent-sky-400"
+                />
+                <div>
+                  <span className="block text-sm font-medium text-slate-100">
+                    Require Lua Authentication Key (script_key)
+                  </span>
+                  <span className="block text-xs text-slate-400 mt-0.5">
+                    Verifies an active key and HWID before serving the full obfuscated script.
+                  </span>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAntiEnvlog}
+                  onChange={(e) => setEnableAntiEnvlog(e.target.checked)}
+                  className="mt-1 h-4 w-4 rounded border-[#252E42] bg-[#0B0E14] accent-sky-400"
+                />
+                <div>
+                  <span className="block text-sm font-medium text-slate-100">
+                    Anti-Envlog Protection
+                  </span>
+                  <span className="block text-xs text-slate-400 mt-0.5">
+                    Detects fake Roblox stubs, hooked print/warn spies, and environment loggers across all loader stages.
+                  </span>
+                </div>
+              </label>
+            </div>
 
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              className="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 self-start sm:self-end"
             >
               {submitting ? 'Generating...' : 'Generate Loadstring'}
             </button>
@@ -467,6 +488,8 @@ export function CreateLoadstringPanel({
               <span className="font-mono tabular-nums">{formatBytes(generated.sizeBytes)}</span>
               <span aria-hidden="true">·</span>
               <span>{generated.requireAuth ? 'Auth Required' : 'Public Loader'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{generated.enableAntiEnvlog !== false ? 'Anti-Envlog On' : 'Anti-Envlog Off'}</span>
               <span aria-hidden="true">·</span>
               <span className="text-sky-300">
                 {generated.obfuscatorEngine === 'mercury'
@@ -553,7 +576,19 @@ export function CreateLoadstringPanel({
                   Unauthorized Endpoint page.
                 </p>
                 <p>
-                  02.{' '}
+                  02. <span className="text-slate-200">Obfuscated Bootstrap</span> — Authorized Lua
+                  clients execute the obfuscated bootstrapper with Anti-Tamper, Anti-Hook,
+                  Anti-Dump{generated.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards
+                  before chaining to the Loader Wrapper.
+                </p>
+                <p>
+                  03. <span className="text-slate-200">Obfuscated Loader Wrapper</span> — Compiled
+                  in the exact same obfuscated wrapper structure as the bootstrap, validating{' '}
+                  {generated.requireAuth ? 'script_key & HWID ' : ''}and layer protections before
+                  fetching the final payload.
+                </p>
+                <p>
+                  04.{' '}
                   <span className="text-slate-200">
                     Full Obfuscated Script (
                     {generated.obfuscatorEngine === 'mercury'
@@ -571,8 +606,8 @@ export function CreateLoadstringPanel({
                                 : 'AZT Obfuscator'}
                     )
                   </span>{' '}
-                  — Authorized Lua clients receive the full obfuscated script directly with{' '}
-                  {generated.requireAuth ? 'script_key & HWID verification.' : 'zero extra hops.'}
+                  — Streams and executes the clean obfuscated script (without extra runtime guard
+                  layers) with caller environment and return propagation.
                 </p>
               </div>
             </div>

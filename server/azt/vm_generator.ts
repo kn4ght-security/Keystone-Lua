@@ -48,6 +48,8 @@ export class VMGenerator {
       enableAntiTamper: options?.enableAntiTamper ?? true,
       enableAntiHook: options?.enableAntiHook ?? true,
       enableAntiDump: options?.enableAntiDump ?? true,
+      enableAntiEnvlog: options?.enableAntiEnvlog ?? true,
+      antiEnvlogMode: options?.antiEnvlogMode ?? 'full',
       payloadLength: lphPayload.length,
       payloadText: lphPayload,
       words32: checksum512.words32
