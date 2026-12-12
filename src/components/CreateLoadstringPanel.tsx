@@ -576,16 +576,15 @@ export function CreateLoadstringPanel({
                   Unauthorized Endpoint page.
                 </p>
                 <p>
-                  02. <span className="text-slate-200">Obfuscated Bootstrap</span> — Authorized Lua
-                  clients execute the obfuscated bootstrapper with Anti-Tamper, Anti-Hook,
-                  Anti-Dump{generated.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards
-                  before chaining to the Loader Wrapper.
+                  02. <span className="text-slate-200">Bootstrap (Loader Wrapper)</span> —
+                  Authorized Lua clients receive a compact loader wrapper armed with Anti-Tamper,
+                  Anti-Hook, Anti-Dump
+                  {generated.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards.
                 </p>
                 <p>
-                  03. <span className="text-slate-200">Obfuscated Loader Wrapper</span> — Compiled
-                  in the exact same obfuscated wrapper structure as the bootstrap, validating{' '}
-                  {generated.requireAuth ? 'script_key & HWID ' : ''}and layer protections before
-                  fetching the final payload.
+                  03. <span className="text-slate-200">Loader Wrapper</span> — Enforces runtime
+                  integrity protections
+                  {generated.requireAuth ? ' alongside script_key & HWID authorization' : ''}.
                 </p>
                 <p>
                   04.{' '}
@@ -606,8 +605,8 @@ export function CreateLoadstringPanel({
                                 : 'AZT Obfuscator'}
                     )
                   </span>{' '}
-                  — Streams and executes the clean obfuscated script (without extra runtime guard
-                  layers) with caller environment and return propagation.
+                  — Executes the clean obfuscated script (without extra runtime guard layers) with
+                  caller environment and return propagation.
                 </p>
               </div>
             </div>

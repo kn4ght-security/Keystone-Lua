@@ -199,29 +199,29 @@ export function ProtectionInspector({
             <div>
               <h3 className="text-lg font-semibold text-slate-100">
                 {activeTab === 'bootstrap'
-                  ? `Stage 1 · Obfuscated Bootstrap (${engineName})`
+                  ? 'Stage 1 · Bootstrap (Loader Wrapper)'
                   : activeTab === 'wrapper'
-                    ? `Stage 2 · Obfuscated Loader Wrapper (${engineName})`
+                    ? 'Stage 2 · Loader Wrapper'
                     : `Stage 3 · Full Obfuscated Script (${engineName})`}
               </h3>
               <p className="text-xs text-slate-400 mt-1">
                 {activeTab === 'bootstrap'
-                  ? `Served to Lua clients at ${activeScript.endpointUrl}. Executes the obfuscated bootstrap with Anti-Tamper, Anti-Hook, Anti-Dump${activeScript.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards, resolves runtime transport & ${activeScript.requireAuth ? 'script_key/HWID' : 'endpoint'}, and chains directly to the Loader Wrapper link.`
+                  ? `Served to authorized Lua clients at ${activeScript.endpointUrl}. Compact protected loader wrapper armed with Anti-Tamper, Anti-Hook, Anti-Dump${activeScript.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} runtime guards.`
                   : activeTab === 'wrapper'
-                    ? `Served at /loader/V1/wrapper/${activeScript.id}.lua in the exact same obfuscated wrapper format as the Bootstrap. Enforces layer guards & authorization before fetching the Full Obfuscated Script.`
+                    ? `Compact protected loader wrapper armed with Anti-Tamper, Anti-Hook, Anti-Dump${activeScript.enableAntiEnvlog !== false ? ', and Anti-Envlog' : ''} guards${activeScript.requireAuth ? ' and script_key/HWID authorization checks' : ''}.`
                     : activeScript.obfuscatorEngine === 'mercury'
-                      ? 'Protected link serves the clean full script compiled via the Mercury Obfuscator API (maximum preset, Roblox target, no extra layer guards).'
+                      ? 'Serves the clean full script compiled via the Mercury Obfuscator API (maximum preset, Roblox target, no extra layer guards).'
                       : activeScript.obfuscatorEngine === 'oxyfuscator'
-                        ? 'Protected link serves the clean full script compiled with Oxyfuscator (LZ compression & Base85, no extra layer guards).'
+                        ? 'Serves the clean full script compiled with Oxyfuscator (LZ compression & Base85, no extra layer guards).'
                         : activeScript.obfuscatorEngine === 'cirus'
-                          ? 'Protected link serves the clean full script compiled with Cirus Obfuscator (2-line state-machine wrapper with Luau buffer decode, no extra layer guards).'
+                          ? 'Serves the clean full script compiled with Cirus Obfuscator (2-line state-machine wrapper with Luau buffer decode, no extra layer guards).'
                           : activeScript.obfuscatorEngine === 'boronide'
-                            ? 'Protected link serves the clean full script compiled with Boronide Obfuscator (patched Dual-XOR Luau VM, opcode chunk stream, and Luau buffer decoding).'
+                            ? 'Serves the clean full script compiled with Boronide Obfuscator (patched Dual-XOR Luau VM, opcode chunk stream, and Luau buffer decoding).'
                             : activeScript.obfuscatorEngine === 'ironbrew'
-                              ? 'Protected link serves the clean full script compiled with IronBrew 2 (patched binary-tree Luau VM, Chunk[4] line info, and Luau buffer decoding).'
+                              ? 'Serves the clean full script compiled with IronBrew 2 (patched binary-tree Luau VM, Chunk[4] line info, and Luau buffer decoding).'
                               : activeScript.obfuscatorEngine === 'catph'
-                                ? 'Protected link serves the clean full script compiled with Catph CustomVM, StringXOR, and ConstantArray (no extra layer guards).'
-                                : 'Protected link serves the clean full script compiled with AZT Obfuscator 512-bit RC4 VM (no extra layer guards).'}
+                                ? 'Serves the clean full script compiled with Catph CustomVM, StringXOR, and ConstantArray (no extra layer guards).'
+                                : 'Serves the clean full script compiled with AZT Obfuscator 512-bit RC4 VM (no extra layer guards).'}
               </p>
             </div>
             <button
@@ -303,9 +303,9 @@ export function ProtectionInspector({
               <span className="text-slate-300">
                 {result.httpStatus === 200
                   ? activeTab === 'bootstrap'
-                    ? 'Obfuscated Bootstrap ready (chains to Loader Wrapper endpoint)'
+                    ? 'Protected Bootstrap loader wrapper ready'
                     : activeTab === 'wrapper'
-                      ? 'Verified — Obfuscated Loader Wrapper ready (chains to Full Obfuscated Script)'
+                      ? 'Verified — Protected Loader Wrapper ready'
                       : 'Verified — Full Obfuscated Script delivered'
                   : result.error || 'Rejected by Protected Endpoint'}
               </span>
@@ -315,9 +315,9 @@ export function ProtectionInspector({
           <pre className="p-4 bg-[#080B10] border border-[#252E42] rounded-lg font-mono text-xs leading-relaxed text-slate-200 overflow-x-auto max-h-[540px]">
             {loading
               ? activeTab === 'bootstrap'
-                ? 'Compiling obfuscated bootstrap...'
+                ? 'Preparing bootstrap loader wrapper...'
                 : activeTab === 'wrapper'
-                  ? 'Compiling obfuscated loader wrapper...'
+                  ? 'Preparing protected loader wrapper...'
                   : 'Compiling obfuscated script...'
               : result?.preview || ''}
           </pre>

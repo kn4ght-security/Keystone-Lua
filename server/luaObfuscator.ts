@@ -699,96 +699,23 @@ return compiledFn(...)
 }
 
 async function obfuscateLoaderStageCode(
+  scriptId: string,
+  stage: LoaderStageType,
   stageSource: string,
-  stageEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' | 'boronide' | 'ironbrew',
   enableAntiEnvlog = true
 ): Promise<string> {
-  if (stageEngine === 'catph') {
-    try {
-      const catphRes = await runCatphObfuscate({
-        source: stageSource,
-        seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
-        enableAntiEnvlog,
-        antiEnvlogMode: 'fast',
-      });
-      return catphRes.code;
-    } catch {
-      // Fall back to AZT VM if WASM Lua compiler encounters an unexpected error
-    }
-  } else if (stageEngine === 'oxyfuscator') {
-    try {
-      const oxyRes = obfuscateOxy(stageSource, {
-        preset: 'maximum',
-        seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
-        enableAntiEnvlog,
-        antiEnvlogMode: 'fast',
-      });
-      return oxyRes.code;
-    } catch {
-      // Fall back to AZT VM if unexpected error occurs
-    }
-  } else if (stageEngine === 'cirus') {
-    try {
-      const cirusRes = obfuscateCirus(stageSource, {
-        tier: 'cat',
-        seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
-        enableAntiEnvlog,
-        antiEnvlogMode: 'fast',
-      });
-      return cirusRes.code;
-    } catch {
-      // Fall back to AZT VM if unexpected error occurs
-    }
-  } else if (stageEngine === 'boronide') {
-    try {
-      const boronideRes = obfuscateBoronide(stageSource, {
-        preset: 'standard',
-        seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
-        enableAntiEnvlog,
-        antiEnvlogMode: 'fast',
-      });
-      return boronideRes.code;
-    } catch {
-      // Fall back to AZT VM if unexpected error occurs
-    }
-  } else if (stageEngine === 'ironbrew') {
-    try {
-      const ibRes = obfuscateIronBrew(stageSource, {
-        preset: 'standard',
-        seed: randomSeed32(),
-        enableAntiTamper: true,
-        enableAntiHook: true,
-        enableAntiDump: true,
-        enableAntiEnvlog,
-        antiEnvlogMode: 'fast',
-      });
-      return ibRes.code;
-    } catch {
-      // Fall back to AZT VM if unexpected error occurs
-    }
-  }
-
-  const aztResult = AZTObfuscator.obfuscate(stageSource, {
-    seed: randomSeed32(),
+  return buildStreamingFallbackWrapper({
+    scriptId: `${scriptId}_${stage}`,
+    scriptName: stage === 'bootstrap' ? 'Loader Bootstrap' : 'Loader Wrapper',
+    source: stageSource,
+    reasonNote: 'Loader Wrapper',
+    watermarkComment: '-- protected by keystone Lua',
     enableAntiTamper: true,
     enableAntiHook: true,
     enableAntiDump: true,
     enableAntiEnvlog,
     antiEnvlogMode: 'fast',
   });
-  return aztResult.code;
 }
 
 export async function getLoaderStagePayload(params: {
@@ -799,23 +726,11 @@ export async function getLoaderStagePayload(params: {
   engine?: HostedObfuscatorEngine;
   enableAntiEnvlog?: boolean;
 }): Promise<{ code: string; etag: string; getBrotli: () => Buffer; getGzip: () => Buffer }> {
-  const stageEngine: 'catph' | 'azt' | 'oxyfuscator' | 'cirus' | 'boronide' | 'ironbrew' =
-    params.engine === 'catph'
-      ? 'catph'
-      : params.engine === 'oxyfuscator'
-        ? 'oxyfuscator'
-        : params.engine === 'cirus'
-          ? 'cirus'
-          : params.engine === 'boronide'
-            ? 'boronide'
-            : params.engine === 'ironbrew'
-              ? 'ironbrew'
-              : 'azt';
   const enableAntiEnvlog = params.enableAntiEnvlog !== false;
   const cleanOrigin = params.origin.replace(/\/+$/, '');
   const cacheKey = `${params.stage}::${cleanOrigin}::${params.scriptId}::${
     params.requireAuth ? 'auth' : 'pub'
-  }::${stageEngine}::${enableAntiEnvlog ? 'envlog1' : 'envlog0'}`;
+  }::wrapper::${enableAntiEnvlog ? 'envlog1' : 'envlog0'}`;
   let entry = stagePayloadCache.get(cacheKey);
 
   if (!entry) {
@@ -828,7 +743,12 @@ export async function getLoaderStagePayload(params: {
           scriptId: params.scriptId,
           requireAuth: params.requireAuth,
         });
-        const output = await obfuscateLoaderStageCode(stageSource, stageEngine, enableAntiEnvlog);
+        const output = await obfuscateLoaderStageCode(
+          params.scriptId,
+          params.stage,
+          stageSource,
+          enableAntiEnvlog
+        );
 
         const built: StagePayloadEntry = {
           code: output,

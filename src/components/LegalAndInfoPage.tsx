@@ -167,12 +167,12 @@ export function LegalAndInfoPage({
                   02
                 </span>
                 <div>
-                  <p className="font-medium text-slate-100">Client Check &amp; Obfuscated Bootstrap</p>
+                  <p className="font-medium text-slate-100">Client Check &amp; Protected Bootstrap</p>
                   <p className="text-xs text-slate-400 mt-1">
                     Incoming requests to{' '}
                     <code className="font-mono text-slate-200">/loader/V1/public/:id.lua</code> are
-                    inspected in memory. Browser navigations receive HTTP 403 HTML; Lua clients
-                    receive an obfuscated Bootstrap linking to the Stage 2 Loader Wrapper endpoint.
+                    inspected in memory. Browser navigations receive HTTP 403 HTML; authorized Lua
+                    clients receive a compact protected loader wrapper.
                   </p>
                 </div>
               </div>
@@ -185,12 +185,10 @@ export function LegalAndInfoPage({
                     Loader Wrapper &amp; Hardware-Bound <code className="font-mono">script_key</code> Verification
                   </p>
                   <p className="text-xs text-slate-400 mt-1">
-                    The Bootstrap fetches{' '}
-                    <code className="font-mono text-slate-200">/loader/V1/wrapper/:id.lua</code>,
-                    receiving an obfuscated Loader Wrapper compiled identically to the Bootstrap.
-                    When key auth is enabled, <code className="font-mono text-slate-200">script_key</code>{' '}
-                    and client HWID are verified before chaining to{' '}
-                    <code className="font-mono text-slate-200">/loader/V1/protected/:id.lua</code>.
+                    Runtime guards verify client integrity before Stage 3 executes the clean full
+                    obfuscated script. When key auth is enabled,{' '}
+                    <code className="font-mono text-slate-200">script_key</code> and client HWID are
+                    verified prior to execution.
                   </p>
                 </div>
               </div>
